@@ -1,3 +1,4 @@
+import ctypes
 import os
 import socket
 from collections.abc import Iterator
@@ -8,18 +9,31 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSettings, QS
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from pytestqt.qtbot import QtBot
 
+from namiarsha.assistant_panel import AssistantActivity, AssistantPanel, MockReplyError
+from namiarsha.control_center import ControlCenter
 from namiarsha.pet.paint import AMBER, CYAN, RED, SIZE, draw_robot
 from namiarsha.pet.state import PetState
-from namiarsha.pet.window import PetOverlay, configure_controls, fit_to_work_area
+from namiarsha.pet.window import (
+    PetOverlay,
+    configure_controls,
+    connect_pet_feedback,
+    fit_to_work_area,
+)
+from namiarsha.windows_shortcut import ASSISTANT_SHORTCUT, WindowsAssistantShortcut
+
+
+@pytest.fixture(scope="session")
+def qapp_args() -> list[str]:
+    platform = os.environ.get("NAMIARSHA_QT_PLATFORM", "offscreen")
+    return ["test-pet", "-platform", platform]
 
 
 @pytest.fixture(scope="module")
-def app() -> QApplication:
-    platform = os.environ.get("NAMIARSHA_QT_PLATFORM", "offscreen")
-    application = QApplication(["test-pet", "-platform", platform])
-    application.setQuitOnLastWindowClosed(False)
-    return application
+def app(qapp: QApplication) -> QApplication:
+    qapp.setQuitOnLastWindowClosed(False)
+    return qapp
 
 
 @pytest.fixture
@@ -111,6 +125,8 @@ def test_clamp_respects_available_geometry_and_negative_monitor_coordinates() ->
 
 
 def test_drag_clamps_and_saves_the_position(pet: PetOverlay, settings: QSettings) -> None:
+    clicks: list[bool] = []
+    pet.clicked.connect(lambda: clicks.append(True))
     area = pet.screen().availableGeometry()
     pet.move(area.topLeft() + QPoint(20, 20))
     anchor = QPointF(20, 20)
@@ -130,6 +146,7 @@ def test_drag_clamps_and_saves_the_position(pet: PetOverlay, settings: QSettings
     )
     assert pet.pos() == fit_to_work_area(target.toPoint() - anchor.toPoint(), area, pet.size())
     assert settings.value("pet/position") == pet.pos()
+    assert not clicks
 
 
 def test_restores_size_and_reduced_motion_and_recovers_offscreen_position(
@@ -194,3 +211,246 @@ def test_idle_animation_never_needs_a_network_connection(
     delay.start(1)
     QTest.qWait(900)
     assert delay.isActive()  # The blink ended and returned to the idle delay.
+
+
+@pytest.fixture
+def assistant(app: QApplication) -> Iterator[AssistantPanel]:
+    panel = AssistantPanel()
+    panel.show_for_input()
+    app.processEvents()
+    yield panel
+    panel.close()
+    panel.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_deliberate_click_opens_the_assistant(
+    app: QApplication, pet: PetOverlay, assistant: AssistantPanel
+) -> None:
+    assistant.close()
+    configure_controls(pet, app, assistant.show_for_input)
+    previous_position = pet.pos()
+    QTest.mouseClick(pet, Qt.MouseButton.LeftButton)
+    app.processEvents()
+    assert assistant.isVisible()
+    assert assistant.focusWidget() is assistant.prompt
+    assert not pet.isActiveWindow()
+    assert pet.pos() == previous_position
+
+
+def test_gaming_mode_blocks_the_assistant_entry_point(
+    app: QApplication, pet: PetOverlay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", lambda: False)
+    opened: list[bool] = []
+    configure_controls(pet, app, lambda: opened.append(True))
+    menu = pet.findChild(QMenu)
+    assert menu is not None
+    action = menu.actions()[0]
+    action.trigger()
+    assert opened == [True]
+    pet.set_gaming_mode(True, restore_from_tray=False)
+    menu.aboutToShow.emit()
+    assert not action.isEnabled()
+    QTest.mouseClick(pet, Qt.MouseButton.LeftButton)
+    assert opened == [True]
+
+
+def test_assistant_submits_by_keyboard_and_shows_plain_text(assistant: AssistantPanel) -> None:
+    assistant.prompt.setText("  ")
+    assert not assistant.send.isEnabled()
+    assistant.prompt.setText("  <b>hello</b>  ")
+    QTest.keyClick(assistant.prompt, Qt.Key.Key_Return)
+    assert assistant.cancel.isEnabled() and assistant.prompt.isReadOnly()
+    assert not assistant.send.isEnabled()
+    QTest.qWait(350)
+    assert assistant.reply.toPlainText() == "Mock received: <b>hello</b>"
+    assert assistant.prompt.text() == "" and not assistant.cancel.isEnabled()
+
+
+def test_cancel_and_close_stop_pending_reply(assistant: AssistantPanel) -> None:
+    (timer,) = assistant.findChildren(QTimer)
+    assert timer.isSingleShot() and not timer.isActive()
+    assistant.prompt.setText("keep the draft")
+    assistant.send.click()
+    assert timer.isActive()
+    assistant.cancel.click()
+    assert not timer.isActive()
+    assert assistant.prompt.text() == "keep the draft" and assistant.send.isEnabled()
+    assert assistant.status.text() == "Canceled"
+    assistant.send.click()
+    QTest.keyClick(assistant.prompt, Qt.Key.Key_Escape)
+    assert not assistant.isVisible()
+    assert not timer.isActive()
+    QTest.qWait(350)
+    assistant.show_for_input()
+    assert assistant.reply.toPlainText() == ""
+    assert assistant.prompt.text() == "keep the draft"
+    assert assistant.send.isEnabled() and not assistant.cancel.isEnabled()
+
+
+@pytest.fixture
+def center(pet: PetOverlay, assistant: AssistantPanel, qtbot: QtBot) -> ControlCenter:
+    dashboard = ControlCenter(pet, assistant)
+    qtbot.addWidget(dashboard)
+    connect_pet_feedback(pet, assistant)
+    dashboard.show_center()
+    return dashboard
+
+
+def test_center_menu_and_shared_appearance(
+    app: QApplication, pet: PetOverlay, center: ControlCenter, settings: QSettings
+) -> None:
+    center.close()
+    configure_controls(pet, app, center.open_assistant, center.show_center)
+    menu = pet.findChild(QMenu)
+    assert menu is not None
+    action = next(action for action in menu.actions() if action.text() == "&Control center")
+    action.trigger()
+    assert center.isVisible()
+
+    center.tabs.setCurrentIndex(1)
+    center.pet_size.setFocus()
+    QTest.keyClick(center.pet_size, Qt.Key.Key_End)
+    assert pet.width() == 144 and settings.value("pet/size", type=int) == 144
+    QTest.keyClick(center.reduced_motion, Qt.Key.Key_Space)
+    assert pet.presentation.reduced_motion and not pet.animation_scheduled
+    menu.aboutToShow.emit()
+    reducer = next(action for action in menu.actions() if action.text() == "&Reduced motion")
+    assert reducer.isChecked()
+    reducer.trigger()
+    assert not pet.presentation.reduced_motion and not center.reduced_motion.isChecked()
+    pet.set_size(88)
+    assert center.pet_size.currentText() == "Small"
+
+
+def test_pet_feedback_and_sleep_override(
+    pet: PetOverlay, assistant: AssistantPanel, center: ControlCenter, qtbot: QtBot
+) -> None:
+    assistant.prompt.setText("hello")
+    with qtbot.waitSignal(
+        assistant.activity_changed,
+        timeout=2000,
+        check_params_cb=lambda activity: activity is AssistantActivity.SUCCESS,
+    ):
+        assistant.send.click()
+        assert center.assistant_status.text() == AssistantActivity.WORKING.value
+        assert pet.presentation.state is PetState.WORKING and pet.animation_scheduled
+        pet.set_sleeping(True)
+    assert pet.accessibleDescription() == PetState.SLEEPING.value
+    assert not pet.animation_scheduled
+    assert center.pet_status.text() == PetState.SLEEPING.value
+    pet.set_sleeping(False)
+    assert center.pet_status.text() == PetState.SUCCESS.value
+    assert center.assistant_status.text() == AssistantActivity.SUCCESS.value
+    assistant.close()
+    assert pet.accessibleDescription() == PetState.IDLE.value
+
+
+def test_mock_error_retains_draft_and_can_retry(pet: PetOverlay, qtbot: QtBot) -> None:
+    attempts = 0
+
+    def respond(text: str) -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise MockReplyError("internal mock detail")
+        return text
+
+    panel = AssistantPanel(respond)
+    qtbot.addWidget(panel)
+    connect_pet_feedback(pet, panel)
+    panel.show_for_input()
+    panel.prompt.setText("retry me")
+    with qtbot.waitSignal(
+        panel.activity_changed,
+        timeout=2000,
+        check_params_cb=lambda activity: activity is AssistantActivity.ERROR,
+    ):
+        panel.send.click()
+    assert pet.presentation.state is PetState.ERROR and not pet.animation_scheduled
+    assert panel.prompt.text() == "retry me" and panel.send.isEnabled()
+    assert "internal mock detail" not in panel.reply.toPlainText()
+
+    with qtbot.waitSignal(
+        panel.activity_changed,
+        timeout=2000,
+        check_params_cb=lambda activity: activity is AssistantActivity.SUCCESS,
+    ):
+        panel.send.click()
+    assert panel.reply.toPlainText() == "retry me"
+    assert pet.accessibleDescription() == PetState.SUCCESS.value
+
+
+def test_gaming_dismisses_active_windows_and_cancels_mock(
+    pet: PetOverlay, assistant: AssistantPanel, center: ControlCenter
+) -> None:
+    center.assistant_button.click()
+    assistant.prompt.setText("retain this")
+    assistant.send.click()
+    pet.set_gaming_mode(True, restore_from_tray=False)
+    assert not center.isVisible() and not assistant.isVisible()
+    assert assistant.activity is AssistantActivity.CANCELED
+    assert pet.presentation.state is PetState.IDLE and not pet.animation_scheduled
+    center.open_assistant()
+    center.show_center()
+    assert not center.isVisible() and not assistant.isVisible()
+    pet.set_gaming_mode(False, restore_from_tray=False)
+    center.show_center()
+    center.assistant_button.click()
+    assert assistant.isVisible() and assistant.prompt.text() == "retain this"
+
+
+def test_shortcut_status_reports_tray_fallback(center: ControlCenter) -> None:
+    assert "tray menu" in center.shortcut_status.text()
+    center.set_shortcut_available(True)
+    assert center.shortcut_status.text() == ASSISTANT_SHORTCUT
+    center.set_shortcut_available(False)
+    assert "tray menu" in center.shortcut_status.text()
+
+
+def test_native_shortcut_dispatch_and_release(
+    app: QApplication, pet: PetOverlay, center: ControlCenter, assistant: AssistantPanel
+) -> None:
+    if app.platformName() != "windows":
+        pytest.skip("Win32 registration requires the native Windows Qt platform")
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    post_message = user32.PostMessageW
+    post_message.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+    post_message.restype = ctypes.c_int
+    shortcut = WindowsAssistantShortcut(app, center, center.open_assistant)
+    competing = WindowsAssistantShortcut(app, center, center.open_assistant)
+    pet.gaming_changed.connect(lambda enabled: shortcut.set_enabled(not enabled))
+    assistant.close()
+
+    def send_windows_notification() -> None:
+        assert post_message(int(center.winId()), 0x0312, 0x4E41, (0x79 << 16) | 6)
+        QTest.qWait(50)
+
+    try:
+        shortcut.set_enabled(True)
+        assert shortcut.registered
+        competing.set_enabled(True)
+        assert not competing.registered
+        send_windows_notification()
+        assert assistant.isVisible() and assistant.prompt.hasFocus()
+        assert not pet.isActiveWindow()
+
+        pet.set_gaming_mode(True, restore_from_tray=False)
+        assert not shortcut.registered and not assistant.isVisible()
+        send_windows_notification()
+        assert not assistant.isVisible()
+
+        pet.set_gaming_mode(False, restore_from_tray=False)
+        assert shortcut.registered
+        send_windows_notification()
+        assert assistant.isVisible()
+    finally:
+        shortcut.set_enabled(False)
+        competing.set_enabled(False)
+    competing.set_enabled(True)
+    try:
+        assert competing.registered
+    finally:
+        competing.set_enabled(False)

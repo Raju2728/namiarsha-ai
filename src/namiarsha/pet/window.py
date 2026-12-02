@@ -1,6 +1,10 @@
 """Nonactivating overlay, event-driven animation and local pet controls."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -21,7 +25,11 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 from namiarsha.pet.paint import SIZE, draw_robot
 from namiarsha.pet.state import PetState, Presentation
 
-SIZES = (88, SIZE, 144)
+if TYPE_CHECKING:
+    from namiarsha.assistant_panel import AssistantPanel
+
+SIZE_OPTIONS = (("Small", 88), ("Medium", SIZE), ("Large", 144))
+SIZES = tuple(side for _, side in SIZE_OPTIONS)
 
 
 def fit_to_work_area(position: QPoint, rect: QRect, size: QSize) -> QPoint:
@@ -33,6 +41,9 @@ def fit_to_work_area(position: QPoint, rect: QRect, size: QSize) -> QPoint:
 
 class PetOverlay(QWidget):
     status_changed = Signal(str)
+    clicked = Signal()
+    appearance_changed = Signal()
+    gaming_changed = Signal(bool)
 
     def __init__(self, settings: QSettings) -> None:
         flags = (
@@ -54,7 +65,11 @@ class PetOverlay(QWidget):
             reduced_motion=settings.value("pet/reduced_motion", False, type=bool) is True,
         )
         self._requested_visible = False
+        self._awake_state = PetState.IDLE
+        self._sleeping = False
         self._drag_offset: QPoint | None = None
+        self._press_position: QPoint | None = None
+        self._dragging = False
         self._frame: int | None = None
         self._frames_timer = QTimer(self)
         self._frames_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -91,6 +106,15 @@ class PetOverlay(QWidget):
         return self._delay_timer.isActive() or self._frames_timer.isActive()
 
     def set_pet_state(self, state: PetState) -> None:
+        self._awake_state = state
+        self._sync_pet_state()
+
+    def set_sleeping(self, sleeping: bool) -> None:
+        self._sleeping = sleeping
+        self._sync_pet_state()
+
+    def _sync_pet_state(self) -> None:
+        state = PetState.SLEEPING if self._sleeping else self._awake_state
         if self._presentation.state is state:
             return
         self._presentation = replace(self._presentation, state=state)
@@ -104,11 +128,13 @@ class PetOverlay(QWidget):
         self.setFixedSize(side, side)
         self._reclamp()
         self._settings.setValue("pet/size", side)
+        self.appearance_changed.emit()
 
     def set_reduced_motion(self, enabled: bool) -> None:
         self._presentation = replace(self._presentation, reduced_motion=enabled)
         self._settings.setValue("pet/reduced_motion", enabled)
         self._reset_animation()
+        self.appearance_changed.emit()
 
     def set_focus_mode(self, enabled: bool) -> None:
         self._presentation = replace(self._presentation, focus_mode=enabled)
@@ -118,6 +144,7 @@ class PetOverlay(QWidget):
         self._presentation = replace(self._presentation, gaming=enabled)
         self._apply_visibility(restore_from_tray)
         self._reset_animation()
+        self.gaming_changed.emit(enabled)
 
     def set_requested_visible(self, visible: bool) -> None:
         self._requested_visible = visible
@@ -188,6 +215,8 @@ class PetOverlay(QWidget):
     def hideEvent(self, event: QHideEvent) -> None:
         super().hideEvent(event)
         self._drag_offset = None
+        self._press_position = None
+        self._dragging = False
         self._sync_visibility()
 
     def changeEvent(self, event: QEvent) -> None:
@@ -206,7 +235,9 @@ class PetOverlay(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_offset = event.globalPosition().toPoint() - self.pos()
+            self._press_position = event.globalPosition().toPoint()
+            self._drag_offset = self._press_position - self.pos()
+            self._dragging = False
             event.accept()
         else:
             super().mousePressEvent(event)
@@ -214,7 +245,12 @@ class PetOverlay(QWidget):
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
             cursor = event.globalPosition().toPoint()
-            self.move(self._fitted_position(cursor - self._drag_offset, cursor))
+            if self._press_position is not None:
+                self._dragging |= (cursor - self._press_position).manhattanLength() >= (
+                    QApplication.startDragDistance()
+                )
+            if self._dragging:
+                self.move(self._fitted_position(cursor - self._drag_offset, cursor))
             event.accept()
         else:
             super().mouseMoveEvent(event)
@@ -222,15 +258,41 @@ class PetOverlay(QWidget):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._drag_offset is not None and event.button() == Qt.MouseButton.LeftButton:
             self._drag_offset = None
-            self._settings.setValue("pet/position", self.pos())
+            pressed = self._press_position
+            self._press_position = None
+            released = event.globalPosition().toPoint()
+            if self._dragging:
+                self._settings.setValue("pet/position", self.pos())
+            elif (
+                pressed is not None
+                and (released - pressed).manhattanLength() < QApplication.startDragDistance()
+                and self.rect().contains(event.position().toPoint())
+                and not self._presentation.gaming
+            ):
+                self.clicked.emit()
+            self._dragging = False
             event.accept()
         else:
             super().mouseReleaseEvent(event)
 
 
-def configure_controls(pet: PetOverlay, app: QApplication) -> QSystemTrayIcon | None:
+def configure_controls(
+    pet: PetOverlay,
+    app: QApplication,
+    open_assistant: Callable[[], None] | None = None,
+    open_control_center: Callable[[], None] | None = None,
+) -> QSystemTrayIcon | None:
     has_tray = QSystemTrayIcon.isSystemTrayAvailable()
     menu = QMenu(pet)
+    if open_assistant is not None:
+        assistant = menu.addAction("&Open assistant")
+        assistant.triggered.connect(open_assistant)
+        pet.clicked.connect(open_assistant)
+        menu.aboutToShow.connect(lambda: assistant.setEnabled(not pet.presentation.gaming))
+    if open_control_center is not None:
+        control_center = menu.addAction("&Control center")
+        control_center.triggered.connect(open_control_center)
+        menu.aboutToShow.connect(lambda: control_center.setEnabled(not pet.presentation.gaming))
     if has_tray:
         visibility = menu.addAction("Show pet")
         visibility.triggered.connect(
@@ -245,9 +307,7 @@ def configure_controls(pet: PetOverlay, app: QApplication) -> QSystemTrayIcon | 
 
     sleep = menu.addAction("&Sleep")
     sleep.setCheckable(True)
-    sleep.toggled.connect(
-        lambda enabled: pet.set_pet_state(PetState.SLEEPING if enabled else PetState.IDLE)
-    )
+    sleep.toggled.connect(pet.set_sleeping)
     focus = menu.addAction("&Focus mode")
     focus.setCheckable(True)
     focus.toggled.connect(pet.set_focus_mode)
@@ -257,17 +317,24 @@ def configure_controls(pet: PetOverlay, app: QApplication) -> QSystemTrayIcon | 
     reduced = menu.addAction("&Reduced motion")
     reduced.setCheckable(True)
     reduced.setChecked(pet.presentation.reduced_motion)
-    reduced.toggled.connect(pet.set_reduced_motion)
+    reduced.triggered.connect(pet.set_reduced_motion)
+    menu.aboutToShow.connect(lambda: reduced.setChecked(pet.presentation.reduced_motion))
 
     size_menu = menu.addMenu("Si&ze")
     sizes = QActionGroup(size_menu)
-    for label, side in zip(("Small", "Medium", "Large"), SIZES, strict=True):
+    for label, side in SIZE_OPTIONS:
         action = size_menu.addAction(label)
         sizes.addAction(action)
         action.setCheckable(True)
         action.setChecked(pet.width() == side)
         action.setData(side)
     sizes.triggered.connect(lambda action: pet.set_size(int(action.data())))
+
+    def update_size_selection() -> None:
+        for action in sizes.actions():
+            action.setChecked(action.data() == pet.width())
+
+    size_menu.aboutToShow.connect(update_size_selection)
     menu.addSeparator()
     menu.addAction("&Quit Namiarsha").triggered.connect(app.quit)
     pet.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -288,11 +355,47 @@ def configure_controls(pet: PetOverlay, app: QApplication) -> QSystemTrayIcon | 
     return tray
 
 
+def connect_pet_feedback(pet: PetOverlay, assistant: AssistantPanel) -> None:
+    from namiarsha.assistant_panel import AssistantActivity
+
+    states = {
+        AssistantActivity.READY: PetState.IDLE,
+        AssistantActivity.WORKING: PetState.WORKING,
+        AssistantActivity.SUCCESS: PetState.SUCCESS,
+        AssistantActivity.ERROR: PetState.ERROR,
+        AssistantActivity.CANCELED: PetState.IDLE,
+    }
+
+    def apply_activity(activity: AssistantActivity) -> None:
+        pet.set_pet_state(states[activity])
+
+    assistant.activity_changed.connect(apply_activity)
+    assistant.finished.connect(lambda: pet.set_pet_state(PetState.IDLE))
+
+
 def run_pet() -> int:
+    from namiarsha.assistant_panel import AssistantPanel
+    from namiarsha.control_center import ControlCenter
+    from namiarsha.windows_shortcut import WindowsAssistantShortcut
+
     app = QApplication(["Namiarsha"])
     settings = QSettings("Namiarsha", "DesktopPet")
     pet = PetOverlay(settings)
-    tray = configure_controls(pet, app)
+    assistant = AssistantPanel()
+    connect_pet_feedback(pet, assistant)
+    center = ControlCenter(pet, assistant)
+    tray = configure_controls(pet, app, center.open_assistant, center.show_center)
     app.setQuitOnLastWindowClosed(tray is None)
     pet.set_requested_visible(True)
-    return app.exec()
+    shortcut = WindowsAssistantShortcut(app, center, center.open_assistant)
+
+    def update_shortcut(gaming: bool) -> None:
+        shortcut.set_enabled(not gaming)
+        center.set_shortcut_available(shortcut.registered)
+
+    pet.gaming_changed.connect(update_shortcut)
+    update_shortcut(pet.presentation.gaming)
+    try:
+        return app.exec()
+    finally:
+        shortcut.set_enabled(False)
