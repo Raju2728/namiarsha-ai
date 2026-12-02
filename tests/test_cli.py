@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from namiarsha import assistant_panel
 from namiarsha.__main__ import main
 from namiarsha.pet import window
 
@@ -52,3 +53,8 @@ def test_pet_entry_point_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
     assert launches == []
     assert main(["--pet"]) == 0
     assert len(launches) == 1
+
+
+def test_chat_entry_point_opens_the_standalone_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(assistant_panel, "run_chat", lambda: 12)
+    assert main(["--chat"]) == 12

@@ -10,6 +10,9 @@ readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = []
 
+[project.gui-scripts]
+namiarsha-chat = "namiarsha.assistant_panel:run_chat"
+
 [project.optional-dependencies]
 pet = ["PySide6-Essentials==6.10.2"]
 

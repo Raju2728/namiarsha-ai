@@ -1,6 +1,6 @@
 # Namiarsha
 
-Namiarsha is a local-first Windows desktop companion in development. The desktop preview includes a native 2D pet, a mock mini assistant, and a control center. The CLI and optional Ollama screening tool are also available.
+Namiarsha is a local-first Windows desktop companion in development. It includes a standalone graphical chat and control center in a light cyan, violet, and navy theme, plus a native 2D desktop pet. Replies use a local mock responder.
 
 ## Run on Windows
 
@@ -15,6 +15,12 @@ $NamiarshaPython = '.\.venv\Scripts\python.exe'
 ```
 
 The command prints `Namiarsha foundation ready (mode: mock).` Running without `--config` uses the same mode. Invalid or unreadable configuration exits with code 2. Startup does not contact Ollama.
+
+## Open graphical chat
+
+After setup, double-click `.venv\Scripts\namiarsha-chat.exe` to open the app without a terminal. `python -m namiarsha --chat` opens the same window.
+
+Press Enter or click **Send** to add a message. Replies appear in the scrolling conversation. **Cancel** keeps your draft, and **New chat** clears the current conversation. Up to 64 completed messages stay in memory for the current session.
 
 ## Try the native desktop pet
 

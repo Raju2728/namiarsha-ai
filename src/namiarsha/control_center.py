@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from namiarsha.assistant_panel import AssistantActivity, AssistantPanel
+from namiarsha.desktop_style import CONTROL_CENTER_STYLE
 from namiarsha.pet.window import SIZE_OPTIONS, PetOverlay
 from namiarsha.windows_shortcut import ASSISTANT_SHORTCUT
 
@@ -21,7 +22,8 @@ class ControlCenter(QDialog):
     def __init__(self, pet: PetOverlay, assistant: AssistantPanel) -> None:
         super().__init__()
         self.setWindowTitle("Namiarsha Control Center")
-        self.resize(400, 240)
+        self.resize(460, 290)
+        self.setStyleSheet(CONTROL_CENTER_STYLE)
         self._pet = pet
         self._assistant = assistant
 
@@ -30,12 +32,15 @@ class ControlCenter(QDialog):
         self.shortcut_status = QLabel(self)
         self.set_shortcut_available(False)
         self.assistant_button = QPushButton("&Open assistant", self)
+        self.assistant_button.setObjectName("openAssistant")
         self.assistant_button.setAutoDefault(False)
         self.assistant_button.clicked.connect(self.open_assistant)
         self.assistant_button.setEnabled(not pet.presentation.gaming)
 
         overview = QWidget(self)
         overview_form = QFormLayout(overview)
+        overview_form.setContentsMargins(20, 18, 20, 18)
+        overview_form.setVerticalSpacing(12)
         overview_form.addRow("Assistant", self.assistant_status)
         overview_form.addRow("Pet", self.pet_status)
         overview_form.addRow("Assistant shortcut", self.shortcut_status)
@@ -48,6 +53,8 @@ class ControlCenter(QDialog):
         self.reduced_motion = QCheckBox("&Reduced motion", self)
         appearance = QWidget(self)
         appearance_form = QFormLayout(appearance)
+        appearance_form.setContentsMargins(20, 18, 20, 18)
+        appearance_form.setVerticalSpacing(12)
         appearance_form.addRow("Pet &size", self.pet_size)
         appearance_form.addRow(self.reduced_motion)
 
@@ -55,6 +62,11 @@ class ControlCenter(QDialog):
         self.tabs.addTab(overview, "&Overview")
         self.tabs.addTab(appearance, "&Appearance")
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 14, 20, 18)
+        layout.setSpacing(12)
+        title = QLabel("Control center", self)
+        title.setObjectName("centerTitle")
+        layout.addWidget(title)
         layout.addWidget(self.tabs)
 
         self.pet_size.activated.connect(self._apply_size)

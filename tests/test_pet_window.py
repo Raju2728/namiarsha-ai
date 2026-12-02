@@ -8,10 +8,17 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QTextEdit
 from pytestqt.qtbot import QtBot
 
-from namiarsha.assistant_panel import AssistantActivity, AssistantPanel, MockReplyError
+from namiarsha import assistant_panel
+from namiarsha.assistant_panel import (
+    AssistantActivity,
+    AssistantPanel,
+    ChatMessage,
+    ChatRole,
+    MockReplyError,
+)
 from namiarsha.control_center import ControlCenter
 from namiarsha.pet.paint import AMBER, CYAN, RED, SIZE, draw_robot
 from namiarsha.pet.state import PetState
@@ -264,7 +271,10 @@ def test_assistant_submits_by_keyboard_and_shows_plain_text(assistant: Assistant
     assert assistant.cancel.isEnabled() and assistant.prompt.isReadOnly()
     assert not assistant.send.isEnabled()
     QTest.qWait(350)
-    assert assistant.reply.toPlainText() == "Mock received: <b>hello</b>"
+    assert assistant.messages == (
+        ChatMessage(ChatRole.USER, "<b>hello</b>"),
+        ChatMessage(ChatRole.ASSISTANT, "Mock received: <b>hello</b>"),
+    )
     assert assistant.prompt.text() == "" and not assistant.cancel.isEnabled()
 
 
@@ -284,9 +294,57 @@ def test_cancel_and_close_stop_pending_reply(assistant: AssistantPanel) -> None:
     assert not timer.isActive()
     QTest.qWait(350)
     assistant.show_for_input()
-    assert assistant.reply.toPlainText() == ""
+    assert not assistant.messages
     assert assistant.prompt.text() == "keep the draft"
     assert assistant.send.isEnabled() and not assistant.cancel.isEnabled()
+
+
+def test_chat_keeps_recent_turns_and_new_chat_cancels_pending_reply(
+    assistant: AssistantPanel, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(assistant_panel, "MAX_MESSAGES", 4)
+    for text in ("first", "second", "third"):
+        assistant.prompt.setText(text)
+        with qtbot.waitSignal(
+            assistant.activity_changed,
+            timeout=2000,
+            check_params_cb=lambda activity: activity is AssistantActivity.SUCCESS,
+        ):
+            assistant.send.click()
+
+    assert [message.text for message in assistant.messages] == [
+        "second",
+        "Mock received: second",
+        "third",
+        "Mock received: third",
+    ]
+    assistant.prompt.setText("pending")
+    assistant.send.click()
+    assert assistant.cancel.isVisible()
+    assistant.new_chat.click()
+    QTest.qWait(300)
+    assert not assistant.messages and assistant.prompt.text() == ""
+    assert assistant.activity is AssistantActivity.READY
+    assert assistant.focusWidget() is assistant.prompt
+
+
+def test_long_message_fits_narrow_chat(assistant: AssistantPanel, qtbot: QtBot) -> None:
+    assistant.resize(520, 430)
+    text = "X" * 512
+    assistant.prompt.setText(text)
+    with qtbot.waitSignal(
+        assistant.activity_changed,
+        timeout=2000,
+        check_params_cb=lambda activity: activity is AssistantActivity.SUCCESS,
+    ):
+        assistant.send.click()
+
+    assert assistant.messages[0].text == text
+    bubbles = assistant.transcript.findChildren(QTextEdit, "messageText")
+    assert len(bubbles) == 2 and bubbles[0].toPlainText() == text
+    for bubble in bubbles:
+        assert bubble.width() < assistant.transcript.viewport().width()
+        assert bubble.height() > bubble.fontMetrics().height() * 2
 
 
 @pytest.fixture
@@ -370,7 +428,8 @@ def test_mock_error_retains_draft_and_can_retry(pet: PetOverlay, qtbot: QtBot) -
         panel.send.click()
     assert pet.presentation.state is PetState.ERROR and not pet.animation_scheduled
     assert panel.prompt.text() == "retry me" and panel.send.isEnabled()
-    assert "internal mock detail" not in panel.reply.toPlainText()
+    assert panel.messages[-1].role is ChatRole.ERROR
+    assert "internal mock detail" not in panel.messages[-1].text
 
     with qtbot.waitSignal(
         panel.activity_changed,
@@ -378,7 +437,7 @@ def test_mock_error_retains_draft_and_can_retry(pet: PetOverlay, qtbot: QtBot) -
         check_params_cb=lambda activity: activity is AssistantActivity.SUCCESS,
     ):
         panel.send.click()
-    assert panel.reply.toPlainText() == "retry me"
+    assert panel.messages[-1] == ChatMessage(ChatRole.ASSISTANT, "retry me")
     assert pet.accessibleDescription() == PetState.SUCCESS.value
 
 
