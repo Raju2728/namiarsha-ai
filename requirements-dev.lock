@@ -8,7 +8,9 @@ pathspec==1.1.1
 pluggy==1.7.0
 Pygments==2.21.0
 pytest==8.4.2
+PySide6-Essentials==6.10.2
 ruff==0.13.3
 setuptools==80.9.0
+shiboken6==6.10.2
 typing_extensions==4.16.0
 wheel==0.45.1

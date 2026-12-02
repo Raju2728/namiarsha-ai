@@ -1,6 +1,6 @@
 # Namiarsha
 
-Namiarsha is a local-first Windows desktop companion in development. The first milestone release includes a mock-only command-line entry point, local TOML configuration, and an opt-in Ollama screening tool. The desktop pet and app-level inference are planned milestones.
+Namiarsha is a local-first Windows desktop companion in development. This checkpoint adds a native 2D desktop pet preview alongside the mock CLI, local TOML configuration, and optional Ollama screening tool.
 
 ## Run on Windows
 
@@ -15,6 +15,16 @@ $NamiarshaPython = '.\.venv\Scripts\python.exe'
 ```
 
 The command prints `Namiarsha foundation ready (mode: mock).` Running without `--config` uses the same mode. Invalid or unreadable configuration exits with code 2. Startup does not contact Ollama.
+
+## Try the native desktop pet
+
+```powershell
+& $NamiarshaPython -m namiarsha --pet
+```
+
+Drag the robot to reposition it. Right-click the robot or its tray icon for size, sleep, focus, gaming, reduced motion and quit. Gaming mode hides the pet when it can be restored from the tray. The pet does not contact Ollama. Physical mixed-DPI drag and Windows tray keyboard verification are pending for this preview.
+
+For a runtime-only setup, install the `.[pet]` extra. See the [PySide6 Essentials dependency and license information](https://pypi.org/project/PySide6-Essentials/6.10.2/).
 
 ## Verify
 

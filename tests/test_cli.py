@@ -4,6 +4,9 @@ from pathlib import Path
 
 import pytest
 
+from namiarsha.__main__ import main
+from namiarsha.pet import window
+
 
 def run_cli(*arguments: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -35,3 +38,17 @@ def test_cli_reports_bad_config(tmp_path: Path) -> None:
     assert result.returncode == 2
     assert result.stdout == ""
     assert 'supported configuration mode is "mock"' in result.stderr
+
+
+def test_pet_entry_point_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    launches: list[bool] = []
+
+    def run_pet() -> int:
+        launches.append(True)
+        return 0
+
+    monkeypatch.setattr(window, "run_pet", run_pet)
+    assert main([]) == 0
+    assert launches == []
+    assert main(["--pet"]) == 0
+    assert len(launches) == 1
