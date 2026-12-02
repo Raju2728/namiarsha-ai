@@ -34,6 +34,8 @@ Click the pet, choose **Open assistant** from its menu, or press **Ctrl+Shift+F1
 
 The **Control center** menu item opens live pet and assistant status and shared appearance settings. The assistant echoes local text and does not invoke a model or perform PC actions.
 
+In **Control center → Tools**, preview assistant status or review a Calculator dry run. The prompt shows the exact tool, arguments, simulated effect and expiry. **Emergency stop** revokes open reviews and blocks previews until reset. The SQLite audit stays under per-user application data and retains the latest 100 events, each with a UTC timestamp, an allowlisted tool ID when applicable, and a fixed outcome.
+
 For a runtime-only setup, install the `.[pet]` extra. See the [PySide6 Essentials dependency and license information](https://pypi.org/project/PySide6-Essentials/6.10.2/).
 
 ## Verify

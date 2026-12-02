@@ -15,11 +15,15 @@ from PySide6.QtWidgets import (
 from namiarsha.assistant_panel import AssistantActivity, AssistantPanel
 from namiarsha.desktop_style import CONTROL_CENTER_STYLE
 from namiarsha.pet.window import SIZE_OPTIONS, PetOverlay
+from namiarsha.tool_workflow import MockToolWorkflow
+from namiarsha.tools_panel import ToolsPanel
 from namiarsha.windows_shortcut import ASSISTANT_SHORTCUT
 
 
 class ControlCenter(QDialog):
-    def __init__(self, pet: PetOverlay, assistant: AssistantPanel) -> None:
+    def __init__(
+        self, pet: PetOverlay, assistant: AssistantPanel, workflow: MockToolWorkflow | None = None
+    ) -> None:
         super().__init__()
         self.setWindowTitle("Namiarsha Control Center")
         self.resize(460, 290)
@@ -61,6 +65,9 @@ class ControlCenter(QDialog):
         self.tabs = QTabWidget(self)
         self.tabs.addTab(overview, "&Overview")
         self.tabs.addTab(appearance, "&Appearance")
+        self.tools = ToolsPanel(workflow) if workflow is not None else None
+        if self.tools is not None:
+            self.tabs.addTab(self.tools, "&Tools")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 14, 20, 18)
         layout.setSpacing(12)
@@ -95,9 +102,16 @@ class ControlCenter(QDialog):
     def _apply_gaming(self, enabled: bool) -> None:
         self.assistant_button.setEnabled(not enabled)
         if enabled:
+            if self.tools is not None:
+                self.tools.cancel_review()
             self.hide()
             if self._assistant.isVisible():
                 self._assistant.reject()
+
+    def done(self, result: int) -> None:
+        if self.tools is not None:
+            self.tools.cancel_review()
+        super().done(result)
 
     def _apply_size(self, index: int) -> None:
         self._pet.set_size(SIZE_OPTIONS[index][1])

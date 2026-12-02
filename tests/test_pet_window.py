@@ -8,7 +8,15 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QTextEdit
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QSystemTrayIcon,
+    QTextEdit,
+)
 from pytestqt.qtbot import QtBot
 
 from namiarsha import assistant_panel
@@ -28,6 +36,7 @@ from namiarsha.pet.window import (
     connect_pet_feedback,
     fit_to_work_area,
 )
+from namiarsha.tool_workflow import AuditOutcome, MockToolWorkflow, ToolAudit
 from namiarsha.windows_shortcut import ASSISTANT_SHORTCUT, WindowsAssistantShortcut
 
 
@@ -513,3 +522,55 @@ def test_native_shortcut_dispatch_and_release(
         assert competing.registered
     finally:
         competing.set_enabled(False)
+
+
+def test_desktop_tools_require_a_deliberate_approval(
+    pet: PetOverlay, assistant: AssistantPanel, qtbot: QtBot, tmp_path: Path
+) -> None:
+    workflow = MockToolWorkflow(ToolAudit(tmp_path / "audit.sqlite3"))
+    dashboard = ControlCenter(pet, assistant, workflow)
+    qtbot.addWidget(dashboard)
+    dashboard.show_center()
+    tools = dashboard.tools
+    assert tools is not None
+    dashboard.tabs.setCurrentWidget(tools)
+    tools.review_button.click()
+    prompt = tools.findChild(QDialog)
+    assert prompt is not None and prompt.isVisible()
+    labels = {label.text() for label in prompt.findChildren(QLabel)}
+    assert {"app.open_calculator", "None", "Simulation only"} <= labels
+    assert prompt.focusWidget() is not None and prompt.focusWidget().objectName() != "approveDryRun"
+    assert "Dry run verified" not in tools.audit_log.toPlainText()
+    approve = prompt.findChild(QPushButton, "approveDryRun")
+    assert approve is not None
+    approve.click()
+    assert not prompt.isVisible() and tools.review_button.isEnabled()
+    assert "Dry run verified" in tools.message.text()
+    assert "app.open_calculator" in tools.audit_log.toPlainText()
+
+
+def test_desktop_stop_revokes_review_and_reset_requires_new_confirmation(
+    pet: PetOverlay, assistant: AssistantPanel, qtbot: QtBot, tmp_path: Path
+) -> None:
+    workflow = MockToolWorkflow(ToolAudit(tmp_path / "audit.sqlite3"))
+    dashboard = ControlCenter(pet, assistant, workflow)
+    qtbot.addWidget(dashboard)
+    dashboard.show_center()
+    tools = dashboard.tools
+    assert tools is not None
+    dashboard.tabs.setCurrentWidget(tools)
+    tools.review_button.click()
+    prompt = tools.findChild(QDialog)
+    assert prompt is not None and prompt.isVisible() and not prompt.isModal()
+    tools.stop_button.click()
+    assert not prompt.isVisible() and not tools.review_button.isEnabled()
+    assert not tools.status_button.isEnabled() and tools.reset_button.isEnabled()
+    tools.reset_button.click()
+    assert tools.review_button.isEnabled()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    tools.review_button.click()
+    new_prompt = tools.findChild(QDialog)
+    assert new_prompt is not None and new_prompt.isVisible()
+    pet.set_gaming_mode(True, restore_from_tray=False)
+    assert not new_prompt.isVisible() and not dashboard.isVisible()
+    assert all(entry.outcome is not AuditOutcome.SIMULATED for entry in workflow.audit.recent())

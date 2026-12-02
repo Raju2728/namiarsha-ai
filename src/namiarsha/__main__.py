@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 from namiarsha.config import ConfigError, load_settings
+from namiarsha.tool_policy import ToolRequestError, decide, parse_tool_request
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -12,11 +13,19 @@ def main(argv: list[str] | None = None) -> int:
     surface = parser.add_mutually_exclusive_group()
     surface.add_argument("--pet", action="store_true", help="Show the native desktop pet")
     surface.add_argument("--chat", action="store_true", help="Open the standalone chat window")
+    surface.add_argument("--preview-tool", metavar="JSON", help="Classify a mock tool proposal")
     args = parser.parse_args(argv)
     try:
         settings = load_settings(args.config)
     except ConfigError as error:
         parser.error(str(error))
+    if args.preview_tool is not None:
+        try:
+            request = parse_tool_request(args.preview_tool)
+        except ToolRequestError as error:
+            parser.error(str(error))
+        print(f"Preview for {request.tool.value}: {decide(request).value}.")
+        return 0
     if args.pet or args.chat:
         try:
             if args.chat:

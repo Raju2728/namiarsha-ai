@@ -58,3 +58,17 @@ def test_pet_entry_point_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_chat_entry_point_opens_the_standalone_window(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(assistant_panel, "run_chat", lambda: 12)
     assert main(["--chat"]) == 12
+
+
+def test_tool_preview_reports_consent_required() -> None:
+    result = run_cli("--preview-tool", '{"tool":"app.open_calculator","arguments":{}}')
+    assert result.returncode == 0
+    assert result.stdout.strip() == "Preview for app.open_calculator: consent required."
+    assert not result.stderr
+
+
+def test_tool_preview_rejects_unknown_tools() -> None:
+    result = run_cli("--preview-tool", '{"tool":"shell","arguments":{}}')
+    assert result.returncode == 2
+    assert not result.stdout
+    assert "not allowlisted" in result.stderr

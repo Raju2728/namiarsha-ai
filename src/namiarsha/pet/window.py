@@ -374,8 +374,13 @@ def connect_pet_feedback(pet: PetOverlay, assistant: AssistantPanel) -> None:
 
 
 def run_pet() -> int:
+    from pathlib import Path
+
+    from PySide6.QtCore import QStandardPaths
+
     from namiarsha.assistant_panel import AssistantPanel
     from namiarsha.control_center import ControlCenter
+    from namiarsha.tool_workflow import MockToolWorkflow, ToolAudit
     from namiarsha.windows_shortcut import WindowsAssistantShortcut
 
     app = QApplication(["Namiarsha"])
@@ -383,7 +388,15 @@ def run_pet() -> int:
     pet = PetOverlay(settings)
     assistant = AssistantPanel()
     connect_pet_feedback(pet, assistant)
-    center = ControlCenter(pet, assistant)
+    local_data = QStandardPaths.writableLocation(
+        QStandardPaths.StandardLocation.AppLocalDataLocation
+    )
+    workflow = (
+        MockToolWorkflow(ToolAudit(Path(local_data) / "tool-audit.sqlite3")) if local_data else None
+    )
+    center = ControlCenter(pet, assistant, workflow)
+    if center.tools is not None:
+        app.aboutToQuit.connect(center.tools.cancel_review)
     tray = configure_controls(pet, app, center.open_assistant, center.show_center)
     app.setQuitOnLastWindowClosed(tray is None)
     pet.set_requested_visible(True)

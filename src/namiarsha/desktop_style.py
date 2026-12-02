@@ -57,4 +57,6 @@ QComboBox { color: #172640; background: #ffffff; border: 1px solid #9cacc5;
 QComboBox:focus { border: 2px solid #087b91; padding: 4px 7px; }
 QComboBox QAbstractItemView { color: #172640; background: #ffffff;
                              selection-background-color: #e5dafe; selection-color: #172640; }
+QPlainTextEdit#toolAudit { color: #172640; background: #f6f8fd; border: 1px solid #cbd7eb;
+                           border-radius: 8px; font-size: 12px; padding: 5px; }
 """
