@@ -15,9 +15,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from namiarsha.actions_panel import ActionsPanel
 from namiarsha.assistant_panel import AssistantActivity, AssistantPanel
 from namiarsha.desktop_brand import BrandMark, brand_pixmap
 from namiarsha.desktop_style import CONTROL_CENTER_STYLE
+from namiarsha.metrics_panel import MetricsPanel
 from namiarsha.pet.window import SIZE_OPTIONS, PetOverlay
 from namiarsha.tool_workflow import MockToolWorkflow
 from namiarsha.tools_panel import ToolsPanel
@@ -93,6 +95,11 @@ class ControlCenter(QDialog):
         self.tools = ToolsPanel(workflow) if workflow is not None else None
         if self.tools is not None:
             self.tabs.addTab(self.tools, "&Tools")
+        self.metrics = MetricsPanel()
+        self.tabs.addTab(self.metrics, "&System")
+        self.actions_panel = ActionsPanel(workflow) if workflow is not None else None
+        if self.actions_panel is not None:
+            self.tabs.addTab(self.actions_panel, "Ac&tions")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 18)
         layout.setSpacing(14)

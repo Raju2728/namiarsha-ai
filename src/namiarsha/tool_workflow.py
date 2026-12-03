@@ -25,6 +25,7 @@ class AuditOutcome(StrEnum):
     DENIED = "Denied"
     STOPPED = "Emergency stop"
     RESET = "Stop reset"
+    DESKTOP_APPROVED = "Desktop action approved"
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +112,7 @@ class MockToolWorkflow:
         self._adapter = adapter
         self._lock = Lock()
         self._stopped = False
+        self._desktop_epoch = 0
 
     @property
     def stopped(self) -> bool:
@@ -154,8 +156,22 @@ class MockToolWorkflow:
     def stop(self) -> None:
         with self._lock:
             self._stopped = True
+            self._desktop_epoch += 1
             self._consent.stop()
             self.audit.append(AuditOutcome.STOPPED)
+
+    def desktop_review_epoch(self) -> int | None:
+        with self._lock:
+            return None if self._stopped else self._desktop_epoch
+
+    @contextmanager
+    def approved_desktop_action(self, review_epoch: int) -> Iterator[bool]:
+        """Serialize a confirmed action with Emergency Stop without logging the target."""
+        with self._lock:
+            allowed = not self._stopped and self._desktop_epoch == review_epoch
+            if allowed:
+                self.audit.append(AuditOutcome.DESKTOP_APPROVED)
+            yield allowed
 
     def reset_stop(self) -> None:
         with self._lock:

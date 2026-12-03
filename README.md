@@ -38,7 +38,9 @@ Drag the robot to reposition it. Right-click the robot or its tray icon for size
 
 Click the pet, choose **Open assistant** from its menu, or press **Ctrl+Shift+F10** while the app is running. Enter sends a mock message, Cancel keeps the draft, and Escape closes the panel. The shortcut is released in gaming mode and at exit. If another app has claimed it, use the pet or tray menu.
 
-The **Control center** menu item opens live pet and assistant status and shared appearance settings. In mock mode the assistant echoes local text. Tool operations are simulations.
+The **Control center** menu item opens live pet and assistant status and shared appearance settings. In mock mode the assistant echoes local text. The **System** tab takes an on-demand Windows CPU, memory, and Windows-volume storage snapshot.
+
+The **Actions** tab reviews fixed launch targets for Calculator, Notepad, Microsoft Edge, and Visual Studio Code when installed in supported locations. It also previews UTF-8 `.txt` files up to 4 KiB or exclusively creates empty `.txt` files in a local folder you select. Each action has a separate exact-target review and honors Emergency Stop. Chat model proposals and the Tools tab continue to use preview or mock behavior.
 
 In **Control center → Tools**, preview assistant status or review a Calculator dry run. The prompt shows the exact tool, arguments, simulated effect and expiry. **Emergency stop** revokes open reviews and blocks previews until reset. The SQLite audit stays under per-user application data and retains the latest 100 events, each with a UTC timestamp, an allowlisted tool ID when applicable, and a fixed outcome.
 

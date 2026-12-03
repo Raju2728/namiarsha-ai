@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 from pytestqt.qtbot import QtBot
 
-from namiarsha import assistant_panel, desktop_brand
+from namiarsha import actions_panel, assistant_panel, desktop_brand, metrics_panel
 from namiarsha.assistant_panel import (
     AssistantActivity,
     AssistantPanel,
@@ -40,8 +40,10 @@ from namiarsha.pet.window import (
     connect_pet_feedback,
     fit_to_work_area,
 )
+from namiarsha.system_metrics import CpuTimes, PhysicalMemory
 from namiarsha.tool_policy import ToolId, ToolRequest
 from namiarsha.tool_workflow import AuditOutcome, MockToolWorkflow, ToolAudit
+from namiarsha.windows_apps import AppTarget, WindowsApp
 from namiarsha.windows_shortcut import ASSISTANT_SHORTCUT, WindowsAssistantShortcut
 
 
@@ -644,6 +646,100 @@ def center(pet: PetOverlay, assistant: AssistantPanel, qtbot: QtBot) -> ControlC
     connect_pet_feedback(pet, assistant)
     dashboard.show_center()
     return dashboard
+
+
+def test_system_tab_samples_only_on_refresh_and_cancels_on_hide(
+    assistant: AssistantPanel, pet: PetOverlay, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    times = iter(CpuTimes(100 + 30 * i, 200 + 100 * i, 50) for i in range(4))
+
+    class Source:
+        def cpu_times(self) -> CpuTimes | None:
+            calls.append("cpu")
+            return next(times, None)
+
+        def physical_memory(self) -> PhysicalMemory:
+            calls.append("memory")
+            return PhysicalMemory(16 * 1024**3, 10 * 1024**3)
+
+        def windows_storage(self) -> PhysicalMemory:
+            calls.append("storage")
+            return PhysicalMemory(128 * 1024**3, 80 * 1024**3)
+
+    monkeypatch.setattr(metrics_panel, "WindowsMetrics", Source)
+    dashboard = ControlCenter(pet, assistant)
+    qtbot.addWidget(dashboard)
+    dashboard.show_center()
+    panel = dashboard.metrics
+    dashboard.tabs.setCurrentWidget(panel)
+    assert calls == []
+
+    panel.refresh.setFocus()
+    QTest.keyClick(panel.refresh, Qt.Key.Key_Space)
+    assert calls == ["cpu"] and panel.refresh.text() == "&Cancel"
+    dashboard.tabs.setCurrentIndex(0)
+    assert "canceled" in panel.status.text()
+    dashboard.tabs.setCurrentWidget(panel)
+    panel.refresh.click()
+    panel.refresh.click()
+    assert calls == ["cpu", "cpu"] and panel.refresh.text() == "&Refresh"
+    timer = panel.findChild(QTimer)
+    assert timer is not None
+    with qtbot.waitSignal(timer.timeout, timeout=1500):
+        panel.refresh.click()
+    assert calls == ["cpu", "cpu", "cpu", "cpu", "memory", "storage"]
+    assert panel.cpu.text() == "70.0%"
+    assert panel.memory.text() == "6.0 of 16.0 GiB used"
+    assert panel.storage.text() == "80.0 of 128.0 GiB free"
+    assert panel.refresh.text() == "&Refresh"
+
+    panel.refresh.click()
+    assert panel.cpu.text() == "Unavailable"
+    assert panel.memory.text() == "6.0 of 16.0 GiB used"
+    assert "unavailable" in panel.status.text()
+
+
+def test_desktop_launch_requires_fresh_confirmation_and_honors_stop(
+    assistant: AssistantPanel, pet: PetOverlay, qtbot: QtBot, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 100.0
+    calls: list[AppTarget] = []
+    target = AppTarget(WindowsApp.CALCULATOR, tmp_path / "calc.exe", (1, 2, 3, 4))
+    monkeypatch.setattr(actions_panel, "find_app", lambda *_: target)
+    monkeypatch.setattr(actions_panel, "start_app", lambda reviewed, _: calls.append(reviewed))
+    monkeypatch.setattr(actions_panel, "monotonic", lambda: now)
+    workflow = MockToolWorkflow(ToolAudit(tmp_path / "audit.sqlite3"))
+    dashboard = ControlCenter(pet, assistant, workflow)
+    qtbot.addWidget(dashboard)
+    dashboard.show_center()
+    panel = dashboard.actions_panel
+    assert panel is not None
+    dashboard.tabs.setCurrentWidget(panel)
+
+    def review() -> QDialog:
+        panel.launch.click()
+        dialog = next(dialog for dialog in panel.findChildren(QDialog) if dialog.isVisible())
+        assert calls == []
+        return dialog
+
+    review().reject()
+    expired = review()
+    now += 60
+    expired.accept()
+    stopped = review()
+    workflow.stop()
+    workflow.reset_stop()
+    stopped.accept()
+    assert calls == []
+    valid = review()
+    valid.accept()
+    valid.accept()
+    assert calls == [target]
+    assert [event.outcome for event in workflow.audit.recent()] == [
+        AuditOutcome.DESKTOP_APPROVED, AuditOutcome.RESET, AuditOutcome.STOPPED,
+    ]
 
 
 def test_center_menu_and_shared_appearance(
