@@ -1,10 +1,13 @@
 """Native desktop entry point for status and pet preferences."""
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QFormLayout,
+    QFrame,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QTabWidget,
@@ -13,11 +16,29 @@ from PySide6.QtWidgets import (
 )
 
 from namiarsha.assistant_panel import AssistantActivity, AssistantPanel
+from namiarsha.desktop_brand import BrandMark, brand_pixmap
 from namiarsha.desktop_style import CONTROL_CENTER_STYLE
 from namiarsha.pet.window import SIZE_OPTIONS, PetOverlay
 from namiarsha.tool_workflow import MockToolWorkflow
 from namiarsha.tools_panel import ToolsPanel
 from namiarsha.windows_shortcut import ASSISTANT_SHORTCUT
+
+
+def _status_card(parent: QWidget, title: str, value: QLabel) -> QFrame:
+    card = QFrame(parent)
+    card.setObjectName("statusCard")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(13, 10, 13, 10)
+    layout.setSpacing(4)
+    heading = QLabel(title, card)
+    heading.setObjectName("cardLabel")
+    value.setObjectName("cardValue")
+    value.setWordWrap(True)
+    value.setAccessibleName(title)
+    layout.addWidget(heading)
+    layout.addWidget(value)
+    layout.addStretch()
+    return card
 
 
 class ControlCenter(QDialog):
@@ -26,7 +47,8 @@ class ControlCenter(QDialog):
     ) -> None:
         super().__init__()
         self.setWindowTitle("Namiarsha Control Center")
-        self.resize(460, 290)
+        self.setWindowIcon(QIcon(brand_pixmap(64, self.devicePixelRatioF())))
+        self.resize(590, 420)
         self.setStyleSheet(CONTROL_CENTER_STYLE)
         self._pet = pet
         self._assistant = assistant
@@ -42,13 +64,16 @@ class ControlCenter(QDialog):
         self.assistant_button.setEnabled(not pet.presentation.gaming)
 
         overview = QWidget(self)
-        overview_form = QFormLayout(overview)
-        overview_form.setContentsMargins(20, 18, 20, 18)
-        overview_form.setVerticalSpacing(12)
-        overview_form.addRow("Assistant", self.assistant_status)
-        overview_form.addRow("Pet", self.pet_status)
-        overview_form.addRow("Assistant shortcut", self.shortcut_status)
-        overview_form.addRow(self.assistant_button)
+        overview_layout = QVBoxLayout(overview)
+        overview_layout.setContentsMargins(14, 14, 14, 14)
+        overview_layout.setSpacing(10)
+        cards = QHBoxLayout()
+        cards.setSpacing(10)
+        cards.addWidget(_status_card(overview, "Assistant", self.assistant_status), 2)
+        cards.addWidget(_status_card(overview, "Desktop pet", self.pet_status), 1)
+        overview_layout.addLayout(cards)
+        overview_layout.addWidget(_status_card(overview, "Keyboard shortcut", self.shortcut_status))
+        overview_layout.addStretch()
 
         self.pet_size = QComboBox(self)
         self.pet_size.setAccessibleName("Pet size")
@@ -69,11 +94,19 @@ class ControlCenter(QDialog):
         if self.tools is not None:
             self.tabs.addTab(self.tools, "&Tools")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 14, 20, 18)
-        layout.setSpacing(12)
-        title = QLabel("Control center", self)
+        layout.setContentsMargins(18, 16, 18, 18)
+        layout.setSpacing(14)
+        banner = QFrame(self)
+        banner.setObjectName("centerBanner")
+        banner_layout = QHBoxLayout(banner)
+        banner_layout.setContentsMargins(13, 11, 13, 11)
+        banner_layout.setSpacing(12)
+        banner_layout.addWidget(BrandMark(banner, 48, 4))
+        title = QLabel("Control center", banner)
         title.setObjectName("centerTitle")
-        layout.addWidget(title)
+        banner_layout.addWidget(title, 1)
+        banner_layout.addWidget(self.assistant_button)
+        layout.addWidget(banner)
         layout.addWidget(self.tabs)
 
         self.pet_size.activated.connect(self._apply_size)

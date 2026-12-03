@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 from pytestqt.qtbot import QtBot
 
-from namiarsha import assistant_panel
+from namiarsha import assistant_panel, desktop_brand
 from namiarsha.assistant_panel import (
     AssistantActivity,
     AssistantPanel,
@@ -28,6 +28,7 @@ from namiarsha.assistant_panel import (
     MockReplyError,
 )
 from namiarsha.control_center import ControlCenter
+from namiarsha.desktop_brand import BrandMark, brand_pixmap
 from namiarsha.pet.paint import AMBER, CYAN, RED, SIZE, draw_robot
 from namiarsha.pet.state import PetState
 from namiarsha.pet.window import (
@@ -337,6 +338,40 @@ def test_chat_keeps_recent_turns_and_new_chat_cancels_pending_reply(
     assert assistant.focusWidget() is assistant.prompt
 
 
+def test_starter_fills_only_an_empty_draft(assistant: AssistantPanel) -> None:
+    buttons = assistant.findChildren(QPushButton)
+    starters = [button for button in buttons if button.property("starter")]
+    assert len(starters) == 2
+    starters[0].click()
+    draft = assistant.prompt.text()
+    assert draft == "Help me plan the rest of my day."
+    assert assistant.focusWidget() is assistant.prompt and not assistant.messages
+    starters[1].click()
+    assert assistant.prompt.text() == draft and not assistant.messages
+
+
+def test_brand_loads_artwork_and_falls_back(
+    app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logo = tmp_path / "logo.png"
+    artwork = QImage(64, 64, QImage.Format.Format_RGB32)
+    artwork.fill(QColor("#f01780"))
+    assert artwork.save(str(logo))
+
+    brand_pixmap.cache_clear()
+    try:
+        monkeypatch.setattr(desktop_brand, "_LOGO_PATH", logo)
+        scaled = brand_pixmap(32, 1.5)
+        assert scaled.deviceIndependentSize().width() == 32
+        assert scaled.toImage().pixelColor(0, 0).name() == "#f01780"
+        monkeypatch.setattr(desktop_brand, "_LOGO_PATH", tmp_path / "missing.png")
+        fallback = brand_pixmap(40, 1.0)
+        assert not fallback.isNull()
+        assert fallback.toImage().pixelColor(0, 0).alpha() == 0
+    finally:
+        brand_pixmap.cache_clear()
+
+
 def test_long_message_fits_narrow_chat(assistant: AssistantPanel, qtbot: QtBot) -> None:
     assistant.resize(520, 430)
     text = "X" * 512
@@ -366,7 +401,11 @@ def center(pet: PetOverlay, assistant: AssistantPanel, qtbot: QtBot) -> ControlC
 
 
 def test_center_menu_and_shared_appearance(
-    app: QApplication, pet: PetOverlay, center: ControlCenter, settings: QSettings
+    app: QApplication,
+    pet: PetOverlay,
+    assistant: AssistantPanel,
+    center: ControlCenter,
+    settings: QSettings,
 ) -> None:
     center.close()
     configure_controls(pet, app, center.open_assistant, center.show_center)
@@ -375,6 +414,10 @@ def test_center_menu_and_shared_appearance(
     action = next(action for action in menu.actions() if action.text() == "&Control center")
     action.trigger()
     assert center.isVisible()
+    for dialog in (assistant, center):
+        mark = dialog.findChild(BrandMark, "brandMark")
+        assert mark is not None and mark.accessibleName() == "Namiarsha logo"
+        assert not mark.pixmap().isNull() and not dialog.windowIcon().isNull()
 
     center.tabs.setCurrentIndex(1)
     center.pet_size.setFocus()

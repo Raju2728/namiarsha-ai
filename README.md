@@ -22,6 +22,8 @@ After setup, double-click `.venv\Scripts\namiarsha-chat.exe` to open the app wit
 
 Press Enter or click **Send** to add a message. Replies appear in the scrolling conversation. **Cancel** keeps your draft, and **New chat** clears the current conversation. Up to 64 completed messages stay in memory for the current session.
 
+The welcome screen offers **Plan my day** and **Draft a message**. Either button fills an empty draft for you to edit or send. The public checkout shows the original desktop robot mark. A branded checkout with the approved image at `assets/branding/namiarsha-logo.png` displays that logo in Chat and Control Center.
+
 ## Try the native desktop pet
 
 ```powershell

@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from math import ceil
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QPainter, QPixmap, QTextOption
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QIcon, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -22,8 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from namiarsha.desktop_brand import BrandMark, brand_pixmap
 from namiarsha.desktop_style import CHAT_STYLE
-from namiarsha.pet.paint import draw_robot
 
 MAX_MESSAGES = 64
 
@@ -38,14 +38,6 @@ class ChatRole(StrEnum):
 class ChatMessage:
     role: ChatRole
     text: str
-
-
-def _robot_pixmap(side: int) -> QPixmap:
-    pixmap = QPixmap(side, side)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    with QPainter(pixmap) as painter:
-        draw_robot(painter, QRectF(pixmap.rect()))
-    return pixmap
 
 
 class AssistantActivity(StrEnum):
@@ -70,9 +62,9 @@ class AssistantPanel(QDialog):
     def __init__(self, respond: Callable[[str], str] = mock_reply) -> None:
         super().__init__()
         self.setWindowTitle("Namiarsha Assistant")
-        self.setWindowIcon(QIcon(_robot_pixmap(48)))
+        self.setWindowIcon(QIcon(brand_pixmap(64, self.devicePixelRatioF())))
         self.setObjectName("chatWindow")
-        self.resize(790, 610)
+        self.resize(860, 660)
         self.setMinimumSize(520, 430)
         self.setStyleSheet(CHAT_STYLE)
 
@@ -83,24 +75,20 @@ class AssistantPanel(QDialog):
         header = QFrame(self)
         header.setObjectName("chatHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(24, 14, 24, 14)
+        header_layout.setContentsMargins(22, 12, 22, 12)
         header_layout.setSpacing(12)
-        mark = QFrame(header)
-        mark.setObjectName("brandMark")
-        mark_layout = QVBoxLayout(mark)
-        mark_layout.setContentsMargins(4, 4, 4, 4)
-        avatar = QLabel(mark)
-        avatar.setPixmap(_robot_pixmap(32))
-        mark_layout.addWidget(avatar)
-        title = QLabel("Namiarsha", header)
+        mark = BrandMark(header, 36, 4)
+        title = QLabel("Namiarsha AI", header)
         title.setObjectName("chatTitle")
-        badge = QLabel("MOCK MODE", header)
+        badge = QLabel("Mock mode", header)
         badge.setObjectName("modeBadge")
         self.new_chat = QPushButton("&New chat", header)
+        self.new_chat.setObjectName("newChat")
         self.new_chat.setAutoDefault(False)
-        for widget in (mark, title, badge):
-            header_layout.addWidget(widget)
+        header_layout.addWidget(mark)
+        header_layout.addWidget(title)
         header_layout.addStretch()
+        header_layout.addWidget(badge)
         header_layout.addWidget(self.new_chat)
         root.addWidget(header)
 
@@ -122,13 +110,14 @@ class AssistantPanel(QDialog):
         scrollbar.rangeChanged.connect(lambda _minimum, maximum: scrollbar.setValue(maximum))
         root.addWidget(self.transcript, 1)
 
-        footer = QVBoxLayout()
-        footer.setContentsMargins(24, 4, 24, 18)
+        footer = QHBoxLayout()
+        footer.setContentsMargins(24, 4, 24, 19)
         composer = QFrame(self)
         composer.setObjectName("composerPanel")
+        composer.setMaximumWidth(800)
         composer_layout = QVBoxLayout(composer)
-        composer_layout.setContentsMargins(12, 11, 12, 9)
-        composer_layout.setSpacing(7)
+        composer_layout.setContentsMargins(14, 12, 14, 10)
+        composer_layout.setSpacing(9)
 
         self.prompt = QLineEdit(composer)
         self.prompt.setObjectName("chatInput")
@@ -167,22 +156,59 @@ class AssistantPanel(QDialog):
         self.new_chat.clicked.connect(self._clear)
         self._update_controls()
 
-    @staticmethod
-    def _make_welcome(parent: QWidget) -> QWidget:
+    def _make_welcome(self, parent: QWidget) -> QWidget:
         welcome = QWidget(parent)
         layout = QVBoxLayout(welcome)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.setSpacing(10)
-        robot = QLabel(welcome)
-        robot.setPixmap(_robot_pixmap(84))
-        title = QLabel("Start a conversation", welcome)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addStretch()
+
+        card = QFrame(welcome)
+        card.setObjectName("welcomeCard")
+        card.setMaximumWidth(630)
+        card_layout = QHBoxLayout(card)
+        card_layout.setContentsMargins(20, 15, 20, 15)
+        card_layout.setSpacing(20)
+        card_layout.addWidget(BrandMark(card, 104, 8), alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        intro = QVBoxLayout()
+        intro.setSpacing(8)
+        intro.addStretch()
+        title = QLabel("How can I help?", card)
         title.setObjectName("welcomeTitle")
-        hint = QLabel("Type a message below and press Enter.", welcome)
+        hint = QLabel("Write a message or start with an idea below.", card)
         hint.setObjectName("muted")
-        for widget in (robot, title, hint):
-            widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            layout.addWidget(widget, alignment=Qt.AlignmentFlag.AlignHCenter)
+        hint.setWordWrap(True)
+        intro.addWidget(title)
+        intro.addWidget(hint)
+        intro.addStretch()
+        card_layout.addLayout(intro, 1)
+
+        card_row = QHBoxLayout()
+        card_row.addWidget(card)
+        layout.addLayout(card_row)
+
+        starters = QHBoxLayout()
+        starters.setSpacing(8)
+        starters.addStretch()
+        for label, draft in (
+            ("Plan my day", "Help me plan the rest of my day."),
+            ("Draft a message", "Help me write a short message about "),
+        ):
+            button = QPushButton(label, welcome)
+            button.setProperty("starter", True)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _checked=False, text=draft: self._start_draft(text))
+            starters.addWidget(button)
+        starters.addStretch()
+        layout.addSpacing(12)
+        layout.addLayout(starters)
+        layout.addStretch()
         return welcome
+
+    def _start_draft(self, text: str) -> None:
+        if not self.prompt.isReadOnly() and not self.prompt.text():
+            self.prompt.setText(text)
+        self.prompt.setFocus()
 
     @property
     def messages(self) -> tuple[ChatMessage, ...]:
