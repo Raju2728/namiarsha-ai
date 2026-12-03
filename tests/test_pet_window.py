@@ -1,7 +1,7 @@
 import ctypes
 import os
 import socket
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QInputDialog,
     QLabel,
     QMenu,
     QPushButton,
@@ -29,6 +30,8 @@ from namiarsha.assistant_panel import (
 )
 from namiarsha.control_center import ControlCenter
 from namiarsha.desktop_brand import BrandMark, brand_pixmap
+from namiarsha.ollama_chat import OllamaChat
+from namiarsha.ollama_client import OllamaUnavailable
 from namiarsha.pet.paint import AMBER, CYAN, RED, SIZE, draw_robot
 from namiarsha.pet.state import PetState
 from namiarsha.pet.window import (
@@ -37,6 +40,7 @@ from namiarsha.pet.window import (
     connect_pet_feedback,
     fit_to_work_area,
 )
+from namiarsha.tool_policy import ToolId, ToolRequest
 from namiarsha.tool_workflow import AuditOutcome, MockToolWorkflow, ToolAudit
 from namiarsha.windows_shortcut import ASSISTANT_SHORTCUT, WindowsAssistantShortcut
 
@@ -341,13 +345,184 @@ def test_chat_keeps_recent_turns_and_new_chat_cancels_pending_reply(
 def test_starter_fills_only_an_empty_draft(assistant: AssistantPanel) -> None:
     buttons = assistant.findChildren(QPushButton)
     starters = [button for button in buttons if button.property("starter")]
-    assert len(starters) == 2
+    assert len(starters) == 3
     starters[0].click()
     draft = assistant.prompt.text()
     assert draft == "Help me plan the rest of my day."
     assert assistant.focusWidget() is assistant.prompt and not assistant.messages
     starters[1].click()
     assert assistant.prompt.text() == draft and not assistant.messages
+
+
+def test_status_shortcut_obeys_stop_and_skips_selected_model(
+    pet: PetOverlay,
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[str] = []
+
+    def queue(
+        transport: OllamaChat,
+        path: str,
+        payload: dict[str, object] | None,
+        deadline_ms: int,
+        received: Callable[[dict[str, object]], None],
+    ) -> None:
+        requests.append(path)
+        if len(requests) == 1:
+            received({"models": [{"name": "local:1b", "size": 100}]})
+
+    monkeypatch.setattr(OllamaChat, "_request", queue)
+    workflow = MockToolWorkflow(ToolAudit(tmp_path / "tool-audit.sqlite3"))
+    panel = AssistantPanel(workflow=workflow)
+    center = ControlCenter(pet, panel, workflow)
+    qtbot.addWidget(panel)
+    qtbot.addWidget(center)
+    panel.show_for_input()
+    panel.model_button.click()
+    dialog = panel.findChild(QInputDialog)
+    assert dialog is not None
+    dialog.setTextValue("local:1b")
+    dialog.accept()
+    assert panel.activity_text == "Ready for local replies"
+
+    starter = next(
+        button for button in panel.findChildren(QPushButton) if button.text() == "Assistant status"
+    )
+    starter.click()
+    assert panel.prompt.text() == "/status" and not panel.messages
+    QTest.keyClick(panel.prompt, Qt.Key.Key_Return)
+    assert panel.activity_text == "Status preview · 0 model tokens"
+    assert panel.messages[-1] == ChatMessage(ChatRole.ASSISTANT, "Mock assistant status: ready.")
+    assert not panel.cancel.isEnabled() and panel.focusWidget() is panel.prompt
+    assert requests == ["/tags"]
+
+    assert center.tools is not None
+    center.show_center()
+    center.tabs.setCurrentWidget(center.tools)
+    assert "assistant.status" in center.tools.audit_log.toPlainText()
+    center.tools.stop_button.click()
+    panel.show_for_input()
+    panel.prompt.setText("  /status  ")
+    QTest.keyClick(panel.prompt, Qt.Key.Key_Return)
+    assert panel.messages[-1].role is ChatRole.ERROR
+    assert "denied" in panel.messages[-1].text
+    assert panel.prompt.text() == "  /status  " and requests == ["/tags"]
+    assert [(entry.outcome, entry.tool) for entry in workflow.audit.recent()] == [
+        (AuditOutcome.DENIED, None),
+        (AuditOutcome.STOPPED, None),
+        (AuditOutcome.SIMULATED, ToolId.ASSISTANT_STATUS),
+    ]
+
+    panel.prompt.setText("/status please")
+    panel.send.click()
+    assert requests == ["/tags", "/tags"]
+    panel.cancel.click()
+
+
+def test_status_shortcut_fails_closed_without_audit(
+    app: QApplication, qtbot: QtBot, tmp_path: Path
+) -> None:
+    unusable = tmp_path / "not-a-directory"
+    unusable.write_text("test", encoding="utf-8")
+    workflow = MockToolWorkflow(ToolAudit(unusable / "tool-audit.sqlite3"))
+    for backend, error in (
+        (None, "The local tool workflow is unavailable."),
+        (workflow, "The local audit is unavailable."),
+    ):
+        panel = AssistantPanel(workflow=backend)
+        qtbot.addWidget(panel)
+        panel.show_for_input()
+        panel.prompt.setText("/status")
+        panel.send.click()
+        assert panel.messages[-1] == ChatMessage(ChatRole.ERROR, error)
+        assert panel.prompt.text() == "/status" and not panel.cancel.isEnabled()
+
+
+def test_proposal_previews_only_and_rechecks_stop(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests: list[tuple[str, dict[str, object] | None, Callable[[dict[str, object]], None]]] = []
+    simulated: list[ToolRequest] = []
+
+    def queue(
+        transport: OllamaChat,
+        path: str,
+        payload: dict[str, object] | None,
+        deadline_ms: int,
+        received: Callable[[dict[str, object]], None],
+    ) -> None:
+        requests.append((path, payload, received))
+
+    def adapter(request: ToolRequest) -> None:
+        simulated.append(request)
+
+    monkeypatch.setattr(OllamaChat, "_request", queue)
+    workflow = MockToolWorkflow(ToolAudit(tmp_path / "audit.sqlite3"), adapter=adapter)
+    panel = AssistantPanel(workflow=workflow)
+    qtbot.addWidget(panel)
+    panel.show_for_input()
+    panel.prompt.setText("/propose Open Calculator")
+    panel.send.click()
+    assert "Choose a local model" in panel.messages[-1].text and not requests
+
+    panel.model_button.click()
+    tag, _, receive = requests.pop()
+    assert tag == "/tags"
+    inventory: dict[str, object] = {"models": [{"name": "local:1b", "size": 100}]}
+    receive(inventory)
+    dialog = panel.findChild(QInputDialog)
+    assert dialog is not None
+    dialog.setTextValue("local:1b")
+    dialog.accept()
+
+    def reach_chat() -> tuple[dict[str, object], Callable[[dict[str, object]], None]]:
+        panel.send.click()
+        tag, _, respond = requests.pop()
+        assert tag == "/tags"
+        respond(inventory)
+        show, _, respond = requests.pop()
+        assert show == "/show"
+        respond({})
+        chat, payload, respond = requests.pop()
+        assert chat == "/chat" and payload is not None
+        return payload, respond
+
+    payload, receive = reach_chat()
+    assert "tools" not in payload and "format" in payload
+    result: dict[str, object] = {
+        "model": "local:1b",
+        "done": True,
+        "message": {
+            "role": "assistant",
+            "content": '{"tool":"app.open_calculator","arguments":{}}',
+        },
+    }
+    receive(result)
+    assert panel.messages[-1].text == (
+        "Proposed app.open_calculator · consent required. Preview only."
+    )
+    assert not simulated and not workflow.audit.recent()
+
+    panel.prompt.setText("Quote /propose Open Calculator")
+    payload, _ = reach_chat()
+    assert "format" not in payload
+    panel.cancel.click()
+
+    panel.prompt.setText("/propose Open Calculator")
+    _, receive = reach_chat()
+    panel.cancel.click()
+    before = panel.messages
+    receive(result)
+    assert panel.messages == before and not simulated
+
+    _, receive = reach_chat()
+    workflow.stop()
+    receive(result)
+    assert panel.messages[-1].role is ChatRole.ERROR
+    assert panel.prompt.text() == "/propose Open Calculator" and not simulated
+    assert [entry.outcome for entry in workflow.audit.recent()] == [AuditOutcome.STOPPED]
 
 
 def test_brand_loads_artwork_and_falls_back(
@@ -389,6 +564,77 @@ def test_long_message_fits_narrow_chat(assistant: AssistantPanel, qtbot: QtBot) 
     for bubble in bubbles:
         assert bubble.width() < assistant.transcript.viewport().width()
         assert bubble.height() > bubble.fontMetrics().height() * 2
+
+
+def test_local_chat_checks_selected_tag_and_keeps_mock_as_default(
+    assistant: AssistantPanel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests: list[tuple[str, dict[str, object] | None, Callable[[dict[str, object]], None]]] = []
+
+    def queue(
+        self: OllamaChat,
+        path: str,
+        payload: dict[str, object] | None,
+        deadline_ms: int,
+        received: Callable[[dict[str, object]], None],
+    ) -> None:
+        requests.append((path, payload, received))
+
+    monkeypatch.setattr(OllamaChat, "_request", queue)
+    assert not requests and assistant.activity_text == "Ready in mock mode"
+    assistant.model_button.click()
+    path, _, respond = requests.pop()
+    assert path == "/tags"
+    inventory: dict[str, object] = {"models": [{"name": "local:1b", "size": 100}]}
+    respond(inventory)
+    dialog = assistant.findChild(QInputDialog)
+    assert dialog is not None and dialog.textValue() == "Mock replies"
+    dialog.setTextValue("local:1b")
+    dialog.accept()
+    assert assistant.activity_text == "Ready for local replies"
+
+    assistant.prompt.setText("hello")
+    QTest.keyClick(assistant.prompt, Qt.Key.Key_Return)
+    path, _, respond = requests.pop()
+    assert path == "/tags" and assistant.cancel.isEnabled()
+    respond(inventory)
+    path, payload, respond = requests.pop()
+    assert path == "/show" and payload == {"model": "local:1b"}
+    respond({})
+    path, payload, respond = requests.pop()
+    assert path == "/chat" and payload is not None
+    assert payload["messages"] == [{"role": "user", "content": "hello"}]
+    respond(
+        {
+            "done": True,
+            "model": "local:1b",
+            "message": {"role": "assistant", "content": "hi"},
+            "prompt_eval_count": 12,
+            "eval_count": 3,
+        }
+    )
+    assert assistant.messages[-1] == ChatMessage(ChatRole.ASSISTANT, "hi")
+    assert assistant.activity_text == "Tokens · Prompt 12 · Generated 3"
+
+    assistant.prompt.setText("keep this draft")
+    assistant.send.click()
+    assert requests[0][0] == "/tags" and assistant.cancel.isEnabled()
+    assistant.cancel.click()
+    assert assistant.prompt.text() == "keep this draft"
+    assert assistant.messages[-1] == ChatMessage(ChatRole.ASSISTANT, "hi")
+    assert assistant.activity is AssistantActivity.CANCELED
+    assert "Tokens" not in assistant.activity_text
+
+    requests.clear()
+    assistant.send.click()
+    _, _, respond = requests.pop()
+    respond(inventory)
+    path, _, respond = requests.pop()
+    assert path == "/show"
+    with pytest.raises(OllamaUnavailable, match="remote backend"):
+        respond({"remote_host": "https://example.invalid"})
+    assert not requests
+    assistant.cancel.click()
 
 
 @pytest.fixture

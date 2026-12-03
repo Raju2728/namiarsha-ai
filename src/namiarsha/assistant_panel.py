@@ -1,17 +1,19 @@
-"""A local, mock-only text entry point for the mini assistant."""
+"""Native chat with mock replies by default and opt-in local Ollama."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from math import ceil
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QTextOption
+from PySide6.QtCore import QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtGui import QIcon, QKeyEvent, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -24,8 +26,14 @@ from PySide6.QtWidgets import (
 
 from namiarsha.desktop_brand import BrandMark, brand_pixmap
 from namiarsha.desktop_style import CHAT_STYLE
+from namiarsha.ollama_chat import LocalProposal, LocalReply, OllamaChat
+from namiarsha.tool_policy import Decision, ToolId, ToolRequest, decide
+from namiarsha.tool_workflow import AuditUnavailable, MockToolWorkflow, ToolAudit
 
 MAX_MESSAGES = 64
+_MOCK_CHOICE = "Mock replies"
+_STATUS_SHORTCUT = "/status"
+_PROPOSE_SHORTCUT = "/propose"
 
 
 class ChatRole(StrEnum):
@@ -56,10 +64,25 @@ def mock_reply(text: str) -> str:
     return f"Mock received: {text}"
 
 
+class _ChatInput(QLineEdit):
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not self.isReadOnly():
+                self.returnPressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class AssistantPanel(QDialog):
     activity_changed = Signal(object)
 
-    def __init__(self, respond: Callable[[str], str] = mock_reply) -> None:
+    def __init__(
+        self,
+        respond: Callable[[str], str] = mock_reply,
+        *,
+        workflow: MockToolWorkflow | None = None,
+    ) -> None:
         super().__init__()
         self.setWindowTitle("Namiarsha Assistant")
         self.setWindowIcon(QIcon(brand_pixmap(64, self.devicePixelRatioF())))
@@ -80,15 +103,18 @@ class AssistantPanel(QDialog):
         mark = BrandMark(header, 36, 4)
         title = QLabel("Namiarsha AI", header)
         title.setObjectName("chatTitle")
-        badge = QLabel("Mock mode", header)
-        badge.setObjectName("modeBadge")
+        self._mode_badge = QLabel("Mock mode", header)
+        self._mode_badge.setObjectName("modeBadge")
+        self.model_button = QPushButton("&Model…", header)
+        self.model_button.setAutoDefault(False)
         self.new_chat = QPushButton("&New chat", header)
         self.new_chat.setObjectName("newChat")
         self.new_chat.setAutoDefault(False)
         header_layout.addWidget(mark)
         header_layout.addWidget(title)
         header_layout.addStretch()
-        header_layout.addWidget(badge)
+        header_layout.addWidget(self._mode_badge)
+        header_layout.addWidget(self.model_button)
         header_layout.addWidget(self.new_chat)
         root.addWidget(header)
 
@@ -119,7 +145,7 @@ class AssistantPanel(QDialog):
         composer_layout.setContentsMargins(14, 12, 14, 10)
         composer_layout.setSpacing(9)
 
-        self.prompt = QLineEdit(composer)
+        self.prompt = _ChatInput(composer)
         self.prompt.setObjectName("chatInput")
         self.prompt.setMaxLength(512)
         self.prompt.setAccessibleName("Message")
@@ -130,6 +156,7 @@ class AssistantPanel(QDialog):
         self.send.setAutoDefault(False)
         self.cancel.setAutoDefault(False)
         self._respond = respond
+        self._workflow = workflow
         self._activity = AssistantActivity.READY
         self.status = QLabel(self._activity.value, composer)
         self.status.setObjectName("muted")
@@ -146,6 +173,10 @@ class AssistantPanel(QDialog):
 
         self._entries: list[tuple[ChatMessage, QWidget]] = []
         self._pending: str | None = None
+        self._ollama: OllamaChat | None = None
+        self._model: str | None = None
+        self._listing = False
+        self._model_dialog: QInputDialog | None = None
         self._reply_timer = QTimer(self)
         self._reply_timer.setSingleShot(True)
         self._reply_timer.timeout.connect(self._finish)
@@ -154,6 +185,7 @@ class AssistantPanel(QDialog):
         self.send.clicked.connect(self._submit)
         self.cancel.clicked.connect(self._cancel)
         self.new_chat.clicked.connect(self._clear)
+        self.model_button.clicked.connect(self._list_models)
         self._update_controls()
 
     def _make_welcome(self, parent: QWidget) -> QWidget:
@@ -193,6 +225,7 @@ class AssistantPanel(QDialog):
         for label, draft in (
             ("Plan my day", "Help me plan the rest of my day."),
             ("Draft a message", "Help me write a short message about "),
+            ("Assistant status", _STATUS_SHORTCUT),
         ):
             button = QPushButton(label, welcome)
             button.setProperty("starter", True)
@@ -289,10 +322,74 @@ class AssistantPanel(QDialog):
     def activity(self) -> AssistantActivity:
         return self._activity
 
-    def _set_activity(self, activity: AssistantActivity) -> None:
+    @property
+    def activity_text(self) -> str:
+        return self.status.text()
+
+    def _set_activity(self, activity: AssistantActivity, message: str | None = None) -> None:
         self._activity = activity
-        self.status.setText(activity.value)
+        local_text = {
+            AssistantActivity.READY: "Ready for local replies",
+            AssistantActivity.WORKING: "Waiting for local Ollama…",
+            AssistantActivity.SUCCESS: "Local reply ready",
+            AssistantActivity.ERROR: "Local reply failed",
+        }
+        self.status.setText(
+            message or (local_text.get(activity, activity.value) if self._model else activity.value)
+        )
         self.activity_changed.emit(activity)
+
+    def _list_models(self) -> None:
+        if self._pending is not None or self._listing or self._model_dialog is not None:
+            return
+        if self._ollama is None:
+            self._ollama = OllamaChat(self)
+            self._ollama.models_found.connect(self._show_model_picker)
+            self._ollama.reply_received.connect(self._complete_local_reply)
+            self._ollama.proposal_received.connect(self._complete_proposal)
+            self._ollama.failed.connect(self._local_error)
+        self._listing = True
+        self._update_controls()
+        self.status.setText("Looking for installed local models…")
+        self._ollama.list_models()
+
+    def _show_model_picker(self, models: tuple[str, ...]) -> None:
+        self._listing = False
+        dialog = QInputDialog(self)
+        dialog.setWindowTitle("Choose chat model")
+        dialog.setLabelText("Choose an installed local model or mock replies.")
+        dialog.setComboBoxEditable(False)
+        dialog.setComboBoxItems([_MOCK_CHOICE, *models])
+        initial = self._model if self._model is not None and self._model in models else _MOCK_CHOICE
+        dialog.setTextValue(initial)
+
+        def close_picker(result: int) -> None:
+            value = dialog.textValue()
+            if result == QDialog.DialogCode.Accepted and (value == _MOCK_CHOICE or value in models):
+                self._model = None if value == _MOCK_CHOICE else value
+                self._mode_badge.setText("Local Ollama" if self._model else "Mock mode")
+                self.model_button.setToolTip(self._model or _MOCK_CHOICE)
+            self._model_dialog = None
+            self._update_controls()
+            self._set_activity(AssistantActivity.READY)
+            self.prompt.setFocus()
+            dialog.deleteLater()
+
+        dialog.finished.connect(close_picker)
+        self._model_dialog = dialog
+        self._update_controls()
+        dialog.open()
+
+    def _local_error(self, message: str) -> None:
+        if self._listing:
+            self._listing = False
+            if self._model is not None:
+                self._show_model_picker(())
+            else:
+                self._update_controls()
+            self.status.setText(message)
+        elif self._pending is not None:
+            self._complete_reply(message, ChatRole.ERROR)
 
     def show_for_input(self) -> None:
         self.show()
@@ -301,44 +398,120 @@ class AssistantPanel(QDialog):
         self.prompt.setFocus()
 
     def _update_controls(self) -> None:
-        busy = self._pending is not None
+        busy = self._pending is not None or self._listing
         self.prompt.setReadOnly(busy)
-        self.send.setEnabled(not busy and bool(self.prompt.text().strip()))
+        self.send.setEnabled(
+            not busy and self._model_dialog is None and bool(self.prompt.text().strip())
+        )
+        self.model_button.setEnabled(not busy and self._model_dialog is None)
         self.cancel.setEnabled(busy)
         self.cancel.setVisible(busy)
 
     def _submit(self) -> None:
         text = self.prompt.text().strip()
-        if self._pending is not None or not text:
+        if self._pending is not None or self._listing or self._model_dialog is not None or not text:
             return
         self._pending = text
         self._append_message(ChatRole.USER, text)
         self._update_controls()
-        self._reply_timer.start(200)
+        if text == _STATUS_SHORTCUT:
+            self._preview_status()
+            return
+        command, _, request = text.partition(" ")
+        if command == _PROPOSE_SHORTCUT:
+            self._submit_proposal(request.strip())
+            return
         self._set_activity(AssistantActivity.WORKING)
+        if self._model is not None and self._ollama is not None:
+            self._ollama.send(self._model, text)
+        else:
+            self._reply_timer.start(200)
+
+    def _preview_status(self) -> None:
+        if self._workflow is None:
+            self._complete_reply("The local tool workflow is unavailable.", ChatRole.ERROR)
+            return
+        try:
+            result = self._workflow.preview(ToolRequest(ToolId.ASSISTANT_STATUS))
+        except AuditUnavailable:
+            self._complete_reply("The local audit is unavailable.", ChatRole.ERROR)
+            return
+        if result is None:
+            self._complete_reply("The tool policy denied the status preview.", ChatRole.ERROR)
+            return
+        self._complete_reply(result.message, status="Status preview · 0 model tokens")
+
+    def _submit_proposal(self, request: str) -> None:
+        if not request:
+            self._complete_reply("Enter a request after /propose.", ChatRole.ERROR)
+        elif self._workflow is None or self._workflow.stopped:
+            self._complete_reply("Tool proposals are unavailable or stopped.", ChatRole.ERROR)
+        elif self._model is None or self._ollama is None:
+            self._complete_reply("Choose a local model before using /propose.", ChatRole.ERROR)
+        else:
+            self._set_activity(AssistantActivity.WORKING, "Checking local proposal…")
+            self._ollama.send(self._model, request, proposal=True)
+
+    def _complete_proposal(self, proposal: LocalProposal) -> None:
+        if self._pending is None:
+            return
+        request = proposal.request
+        if self._workflow is None or self._workflow.stopped:
+            self._complete_reply("Tool proposals are unavailable or stopped.", ChatRole.ERROR)
+            return
+        if request is None:
+            message = "No supported action matches this request."
+        else:
+            decision = decide(request)
+            if decision is Decision.DENIED:
+                self._complete_reply("The tool policy denied the proposal.", ChatRole.ERROR)
+                return
+            message = f"Proposed {request.tool.value} · {decision.value}. Preview only."
+        self._complete_reply(
+            message, status=_usage(proposal.prompt_tokens, proposal.generated_tokens)
+        )
 
     def _finish(self) -> None:
-        text, self._pending = self._pending, None
+        text = self._pending
         if text is None:
             return
         try:
             reply = self._respond(text)
         except MockReplyError:
-            self._append_message(
-                ChatRole.ERROR, "The mock reply could not be generated. Try again."
+            self._complete_reply(
+                "The mock reply could not be generated. Try again.", ChatRole.ERROR
             )
-            activity = AssistantActivity.ERROR
         else:
-            self._append_message(ChatRole.ASSISTANT, reply)
+            self._complete_reply(reply)
+
+    def _complete_local_reply(self, reply: LocalReply) -> None:
+        self._complete_reply(reply.text, status=_usage(reply.prompt_tokens, reply.generated_tokens))
+
+    def _complete_reply(
+        self, reply: str, role: ChatRole = ChatRole.ASSISTANT, *, status: str | None = None
+    ) -> None:
+        if self._pending is None:
+            return
+        self._pending = None
+        self._append_message(role, reply)
+        if role is ChatRole.ASSISTANT:
             self.prompt.clear()
-            activity = AssistantActivity.SUCCESS
         while len(self._entries) > MAX_MESSAGES:
             self._remove_message(0)
         self._update_controls()
-        self._set_activity(activity)
+        self._set_activity(
+            AssistantActivity.SUCCESS if role is ChatRole.ASSISTANT else AssistantActivity.ERROR,
+            status,
+        )
 
     def _cancel(self) -> None:
         self._reply_timer.stop()
+        if self._ollama is not None:
+            self._ollama.cancel()
+        if self._listing:
+            self._listing = False
+            self._update_controls()
+            self._set_activity(AssistantActivity.CANCELED)
         if self._pending is not None:
             self._pending = None
             self._remove_message(-1)
@@ -348,11 +521,28 @@ class AssistantPanel(QDialog):
 
     def done(self, result: int) -> None:
         self._cancel()
+        if self._model_dialog is not None:
+            self._model_dialog.reject()
         super().done(result)
+
+
+def _usage(prompt_tokens: int | None, generated_tokens: int | None) -> str:
+    prompt = prompt_tokens if prompt_tokens is not None else "unavailable"
+    generated = generated_tokens if generated_tokens is not None else "unavailable"
+    return f"Tokens · Prompt {prompt} · Generated {generated}"
+
+
+def desktop_tool_workflow() -> MockToolWorkflow | None:
+    local_data = QStandardPaths.writableLocation(
+        QStandardPaths.StandardLocation.AppLocalDataLocation
+    )
+    if not local_data:
+        return None
+    return MockToolWorkflow(ToolAudit(Path(local_data) / "tool-audit.sqlite3"))
 
 
 def run_chat() -> int:
     app = QApplication(["Namiarsha Chat"])
-    panel = AssistantPanel()
+    panel = AssistantPanel(workflow=desktop_tool_workflow())
     panel.show_for_input()
     return app.exec()

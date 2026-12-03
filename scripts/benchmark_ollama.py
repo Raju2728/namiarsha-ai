@@ -5,8 +5,9 @@ import json
 import math
 import statistics
 import time
-from http.client import HTTPConnection
-from typing import Any, cast
+from typing import Any
+
+from namiarsha.ollama_client import OllamaPath, request_ollama_json
 
 CASES = (
     ("Classify: What is the weather tomorrow?", "conversation"),
@@ -37,21 +38,8 @@ SCHEMA = {
 }
 
 
-def api(path: str, payload: dict[str, object] | None = None) -> dict[str, Any]:
-    body = None if payload is None else json.dumps(payload).encode()
-    connection = HTTPConnection("127.0.0.1", 11434, timeout=90)
-    try:
-        method = "GET" if body is None else "POST"
-        connection.request(method, "/api" + path, body, {"Content-Type": "application/json"})
-        with connection.getresponse() as response:
-            if response.status != 200:
-                raise RuntimeError(f"Ollama {path} returned HTTP {response.status}.")
-            data = json.load(response)
-            if not isinstance(data, dict):
-                raise RuntimeError(f"Ollama {path} did not return a JSON object.")
-            return cast(dict[str, Any], data)
-    finally:
-        connection.close()
+def api(path: OllamaPath, payload: dict[str, object] | None = None) -> dict[str, Any]:
+    return request_ollama_json(path, payload, timeout=90)
 
 
 def benchmark(model: str) -> dict[str, object]:

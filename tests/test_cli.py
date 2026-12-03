@@ -4,8 +4,10 @@ from pathlib import Path
 
 import pytest
 
+from namiarsha import __main__ as entrypoint
 from namiarsha import assistant_panel
 from namiarsha.__main__ import main
+from namiarsha.ollama_client import LocalModel, OllamaUnavailable
 from namiarsha.pet import window
 
 
@@ -72,3 +74,34 @@ def test_tool_preview_rejects_unknown_tools() -> None:
     assert result.returncode == 2
     assert not result.stdout
     assert "not allowlisted" in result.stderr
+
+
+def test_model_inventory_cli_is_opt_in(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[bool] = []
+
+    def discover() -> tuple[LocalModel, ...]:
+        calls.append(True)
+        return (LocalModel("test:1b", 10),)
+
+    monkeypatch.setattr(entrypoint, "discover_local_models", discover)
+    assert main([]) == 0 and not calls
+    capsys.readouterr()
+    assert main(["--list-local-models"]) == 0
+    assert capsys.readouterr().out == "test:1b\n"
+    assert calls == [True]
+
+
+def test_model_inventory_cli_reports_unavailable_without_fallback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unavailable() -> tuple[LocalModel, ...]:
+        raise OllamaUnavailable("Local inventory unavailable.")
+
+    monkeypatch.setattr(entrypoint, "discover_local_models", unavailable)
+    with pytest.raises(SystemExit) as error:
+        main(["--list-local-models"])
+    assert error.value.code == 1
+    result = capsys.readouterr()
+    assert not result.out and result.err == "Local inventory unavailable.\n"

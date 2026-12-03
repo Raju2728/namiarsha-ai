@@ -33,6 +33,7 @@ def test_allowlist_makes_preview_only_decisions(tool: ToolId, expected: Decision
         "[]",
         "{",
         '{"tool": "shell", "arguments": {}}',
+        '{"tool": "none", "arguments": {}}',
         '{"tool": "assistant.status", "arguments": {}, "approved": true}',
         '{"tool": "assistant.status", "tool": "app.open_calculator", "arguments": {}}',
         '{"tool": "app.open_calculator", "arguments": {"executable": "calc.exe"}}',

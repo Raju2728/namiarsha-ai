@@ -1,6 +1,6 @@
 # Namiarsha
 
-Namiarsha is a local-first Windows desktop companion in development. It includes a standalone graphical chat and control center in a light cyan, violet, and navy theme, plus a native 2D desktop pet. Replies use a local mock responder.
+Namiarsha is a local-first Windows desktop companion in development. It includes a standalone graphical chat and control center in a light cyan, violet, and navy theme, plus a native 2D desktop pet. Chat starts in mock mode and supports opt-in replies from installed local Ollama models.
 
 ## Run on Windows
 
@@ -24,6 +24,10 @@ Press Enter or click **Send** to add a message. Replies appear in the scrolling 
 
 The welcome screen offers **Plan my day** and **Draft a message**. Either button fills an empty draft for you to edit or send. The public checkout shows the original desktop robot mark. A branded checkout with the approved image at `assets/branding/namiarsha-logo.png` displays that logo in Chat and Control Center.
 
+To use a local model, start your existing Ollama service at `127.0.0.1:11434` and choose an installed tag under **Model…**. Chat sends the current message and shows the server-reported token counts. Choose **Mock replies** to return to offline mock mode. Use `python -m namiarsha --list-local-models` to list installed local tags without loading a model.
+
+Send `/status` to preview the mock assistant status using zero model tokens. With a local model selected, `/propose Open Calculator` previews the model’s tool suggestion and local policy decision. Mock execution and approval are available separately in the pet session’s **Tools** tab.
+
 ## Try the native desktop pet
 
 ```powershell
@@ -34,7 +38,7 @@ Drag the robot to reposition it. Right-click the robot or its tray icon for size
 
 Click the pet, choose **Open assistant** from its menu, or press **Ctrl+Shift+F10** while the app is running. Enter sends a mock message, Cancel keeps the draft, and Escape closes the panel. The shortcut is released in gaming mode and at exit. If another app has claimed it, use the pet or tray menu.
 
-The **Control center** menu item opens live pet and assistant status and shared appearance settings. The assistant echoes local text and does not invoke a model or perform PC actions.
+The **Control center** menu item opens live pet and assistant status and shared appearance settings. In mock mode the assistant echoes local text. Tool operations are simulations.
 
 In **Control center → Tools**, preview assistant status or review a Calculator dry run. The prompt shows the exact tool, arguments, simulated effect and expiry. **Emergency stop** revokes open reviews and blocks previews until reset. The SQLite audit stays under per-user application data and retains the latest 100 events, each with a UTC timestamp, an allowlisted tool ID when applicable, and a fixed outcome.
 
@@ -53,3 +57,5 @@ The optional benchmark uses synthetic prompts and reports routing accuracy, late
 ```powershell
 & $NamiarshaPython scripts/benchmark_ollama.py gemma3:4b
 ```
+
+See [the architecture notes](docs/architecture.md) for the local transport, proposal validation, and mock consent flow.

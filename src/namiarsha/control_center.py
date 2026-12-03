@@ -53,7 +53,7 @@ class ControlCenter(QDialog):
         self._pet = pet
         self._assistant = assistant
 
-        self.assistant_status = QLabel(assistant.activity.value, self)
+        self.assistant_status = QLabel(assistant.activity_text, self)
         self.pet_status = QLabel(pet.presentation.state.value, self)
         self.shortcut_status = QLabel(self)
         self.set_shortcut_available(False)
@@ -153,5 +153,5 @@ class ControlCenter(QDialog):
         self.pet_size.setCurrentIndex(self.pet_size.findData(self._pet.width()))
         self.reduced_motion.setChecked(self._pet.presentation.reduced_motion)
 
-    def _sync_activity(self, activity: AssistantActivity) -> None:
-        self.assistant_status.setText(activity.value)
+    def _sync_activity(self, _activity: AssistantActivity) -> None:
+        self.assistant_status.setText(self._assistant.activity_text)

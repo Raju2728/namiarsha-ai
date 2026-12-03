@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 from namiarsha.config import ConfigError, load_settings
+from namiarsha.ollama_client import OllamaUnavailable, discover_local_models
 from namiarsha.tool_policy import ToolRequestError, decide, parse_tool_request
 
 
@@ -14,11 +15,22 @@ def main(argv: list[str] | None = None) -> int:
     surface.add_argument("--pet", action="store_true", help="Show the native desktop pet")
     surface.add_argument("--chat", action="store_true", help="Open the standalone chat window")
     surface.add_argument("--preview-tool", metavar="JSON", help="Classify a mock tool proposal")
+    surface.add_argument("--list-local-models", action="store_true", help="List installed models")
     args = parser.parse_args(argv)
     try:
         settings = load_settings(args.config)
     except ConfigError as error:
         parser.error(str(error))
+    if args.list_local_models:
+        try:
+            models = discover_local_models()
+        except OllamaUnavailable as error:
+            parser.exit(1, f"{error}\n")
+        for model in models:
+            print(model.name)
+        if not models:
+            print("No installed local models found.")
+        return 0
     if args.preview_tool is not None:
         try:
             request = parse_tool_request(args.preview_tool)

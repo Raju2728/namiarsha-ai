@@ -47,6 +47,15 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def parse_tool_request(payload: str) -> ToolRequest:
+    return _allowlisted_request(_parse_tool_id(payload))
+
+
+def parse_tool_proposal(payload: str) -> ToolRequest | None:
+    tool = _parse_tool_id(payload)
+    return None if tool == "none" else _allowlisted_request(tool)
+
+
+def _parse_tool_id(payload: str) -> str:
     if len(payload) > _MAX_PROPOSAL_BYTES:
         raise ToolRequestError("The proposal exceeds the size limit.")
     try:
@@ -60,11 +69,14 @@ def parse_tool_request(payload: str) -> ToolRequest:
         raise ToolRequestError("The proposal must contain only tool and arguments.")
     if not isinstance(raw["tool"], str) or raw["arguments"] != {}:
         raise ToolRequestError("This registry requires a tool ID and empty arguments.")
+    return raw["tool"]
+
+
+def _allowlisted_request(tool: str) -> ToolRequest:
     try:
-        tool = ToolId(raw["tool"])
+        return ToolRequest(ToolId(tool))
     except ValueError as error:
         raise ToolRequestError("The tool is not allowlisted.") from error
-    return ToolRequest(tool)
 
 
 def decide(request: ToolRequest, *, emergency_stop: bool = False) -> Decision:
