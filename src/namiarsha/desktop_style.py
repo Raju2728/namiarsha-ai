@@ -60,6 +60,7 @@ QLabel#centerTitle { font-size: 23px; font-weight: 700; }
 QFrame#statusCard { background: #f7f9fe; border: 1px solid #e0e7f3; border-radius: 12px; }
 QLabel#cardLabel { color: #4d607b; font-size: 12px; font-weight: 600; }
 QLabel#cardValue { font-size: 14px; font-weight: 600; }
+QScrollArea#diagnosticEvidence, QWidget#diagnosticCards { background: #ffffff; }
 QTabWidget::pane { background: #ffffff; border: 1px solid #dce3f2; border-radius: 13px; }
 QTabBar::tab { color: #405471; background: #eef2fa; border: 1px solid #dce3f2;
                border-radius: 8px; padding: 8px 14px; margin: 0 5px 7px 0; }

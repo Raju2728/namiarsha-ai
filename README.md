@@ -42,6 +42,8 @@ The **Control center** menu item opens live pet and assistant status and shared 
 
 The **Actions** tab reviews fixed launch targets for Calculator, Notepad, Microsoft Edge, and Visual Studio Code when installed in supported locations. It also previews UTF-8 `.txt` files up to 4 KiB or exclusively creates empty `.txt` files in a local folder you select. Each action has a separate exact-target review and honors Emergency Stop. Chat model proposals and the Tools tab continue to use preview or mock behavior.
 
+In **Diagnostics**, choose **Refresh evidence** to read a bounded 24-hour count of Windows System warnings, errors, and critical events, alongside local network adapter counts. The **Evidence assessment** distinguishes limited or unavailable readings and adds the latest timestamped System snapshot after you refresh it. The view links to the evidence sources. Use `python -m namiarsha --system-events` for the aggregate event count alone.
+
 In **Control center → Tools**, preview assistant status or review a Calculator dry run. The prompt shows the exact tool, arguments, simulated effect and expiry. **Emergency stop** revokes open reviews and blocks previews until reset. The SQLite audit stays under per-user application data and retains the latest 100 events, each with a UTC timestamp, an allowlisted tool ID when applicable, and a fixed outcome.
 
 For a runtime-only setup, install the `.[pet]` extra. See the [PySide6 Essentials dependency and license information](https://pypi.org/project/PySide6-Essentials/6.10.2/).

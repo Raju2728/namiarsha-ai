@@ -9,6 +9,7 @@ from namiarsha import assistant_panel
 from namiarsha.__main__ import main
 from namiarsha.ollama_client import LocalModel, OllamaUnavailable
 from namiarsha.pet import window
+from namiarsha.system_events import Coverage, EventEvidence
 
 
 def run_cli(*arguments: str) -> subprocess.CompletedProcess[str]:
@@ -74,6 +75,22 @@ def test_tool_preview_rejects_unknown_tools() -> None:
     assert result.returncode == 2
     assert not result.stdout
     assert "not allowlisted" in result.stderr
+
+
+def test_system_event_evidence_is_explicit_and_reports_unavailable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs: list[bool] = []
+
+    def read() -> EventEvidence:
+        runs.append(True)
+        return EventEvidence(0, Coverage.UNAVAILABLE)
+
+    monkeypatch.setattr(entrypoint, "read_system_events", read)
+    assert main([]) == 0 and not runs
+    capsys.readouterr()
+    assert main(["--system-events"]) == 1 and runs == [True]
+    assert capsys.readouterr().out.strip().endswith(": unavailable.")
 
 
 def test_model_inventory_cli_is_opt_in(

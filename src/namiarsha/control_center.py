@@ -19,6 +19,7 @@ from namiarsha.actions_panel import ActionsPanel
 from namiarsha.assistant_panel import AssistantActivity, AssistantPanel
 from namiarsha.desktop_brand import BrandMark, brand_pixmap
 from namiarsha.desktop_style import CONTROL_CENTER_STYLE
+from namiarsha.diagnostics_panel import DiagnosticsPanel
 from namiarsha.metrics_panel import MetricsPanel
 from namiarsha.pet.window import SIZE_OPTIONS, PetOverlay
 from namiarsha.tool_workflow import MockToolWorkflow
@@ -100,6 +101,10 @@ class ControlCenter(QDialog):
         self.actions_panel = ActionsPanel(workflow) if workflow is not None else None
         if self.actions_panel is not None:
             self.tabs.addTab(self.actions_panel, "Ac&tions")
+        self.diagnostics = DiagnosticsPanel()
+        self.tabs.addTab(self.diagnostics, "&Diagnostics")
+        self.diagnostics.resources.clicked.connect(self._show_resources)
+        self.metrics.snapshot_collected.connect(self.diagnostics.update_resources)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 18)
         layout.setSpacing(14)
@@ -155,6 +160,10 @@ class ControlCenter(QDialog):
 
     def _apply_size(self, index: int) -> None:
         self._pet.set_size(SIZE_OPTIONS[index][1])
+
+    def _show_resources(self) -> None:
+        self.tabs.setCurrentWidget(self.metrics)
+        self.metrics.refresh.setFocus()
 
     def _sync_preferences(self) -> None:
         self.pet_size.setCurrentIndex(self.pet_size.findData(self._pet.width()))

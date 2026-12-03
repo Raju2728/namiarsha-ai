@@ -4,6 +4,7 @@ import ctypes
 import sys
 from ctypes.wintypes import BOOL, DWORD, FILETIME, LPCWSTR, WORD
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from shutil import disk_usage
 from typing import Protocol
@@ -25,6 +26,15 @@ class PhysicalMemory:
     @property
     def used_bytes(self) -> int:
         return self.total_bytes - self.available_bytes
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceSnapshot:
+    sampled_at: datetime
+    cpu_percent: float | None
+    primary_group_only: bool
+    memory: PhysicalMemory | None
+    storage: PhysicalMemory | None
 
 
 class MetricsSource(Protocol):

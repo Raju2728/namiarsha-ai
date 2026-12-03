@@ -3,6 +3,7 @@ import os
 import socket
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from threading import Event
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer
@@ -30,6 +31,8 @@ from namiarsha.assistant_panel import (
 )
 from namiarsha.control_center import ControlCenter
 from namiarsha.desktop_brand import BrandMark, brand_pixmap
+from namiarsha.diagnostics_panel import DiagnosticsPanel
+from namiarsha.network_evidence import NetworkEvidence
 from namiarsha.ollama_chat import OllamaChat
 from namiarsha.ollama_client import OllamaUnavailable
 from namiarsha.pet.paint import AMBER, CYAN, RED, SIZE, draw_robot
@@ -40,6 +43,7 @@ from namiarsha.pet.window import (
     connect_pet_feedback,
     fit_to_work_area,
 )
+from namiarsha.system_events import Coverage, EventEvidence
 from namiarsha.system_metrics import CpuTimes, PhysicalMemory
 from namiarsha.tool_policy import ToolId, ToolRequest
 from namiarsha.tool_workflow import AuditOutcome, MockToolWorkflow, ToolAudit
@@ -692,12 +696,113 @@ def test_system_tab_samples_only_on_refresh_and_cancels_on_hide(
     assert panel.cpu.text() == "70.0%"
     assert panel.memory.text() == "6.0 of 16.0 GiB used"
     assert panel.storage.text() == "80.0 of 128.0 GiB free"
+    assert "CPU 70.0%" in dashboard.diagnostics.assessment.text()
+    assert "memory 10.00 GiB available" in dashboard.diagnostics.assessment.text()
+    assert "Windows volume 80.00 GiB free" in dashboard.diagnostics.assessment.text()
     assert panel.refresh.text() == "&Refresh"
 
     panel.refresh.click()
     assert panel.cpu.text() == "Unavailable"
     assert panel.memory.text() == "6.0 of 16.0 GiB used"
     assert "unavailable" in panel.status.text()
+    assert "CPU unavailable" in dashboard.diagnostics.assessment.text()
+
+
+@pytest.mark.parametrize(
+    ("evidence", "summary"),
+    [
+        (EventEvidence(0, Coverage.COMPLETE), "Matching events: 0."),
+        (
+            EventEvidence(32, Coverage.CAPPED),
+            "Matching events: at least 32 (sample limit reached).",
+        ),
+        (EventEvidence(4, Coverage.PARTIAL), "Matching events: at least 4 (incomplete read)."),
+        (EventEvidence(0, Coverage.UNAVAILABLE), "Windows event evidence is unavailable."),
+    ],
+)
+def test_diagnostics_presents_coverage(
+    app: QApplication, qtbot: QtBot, evidence: EventEvidence, summary: str
+) -> None:
+    panel = DiagnosticsPanel(lambda _: evidence, lambda: NetworkEvidence(2, 1, 0))
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.refresh.click()
+    qtbot.waitUntil(lambda: panel.summary.text() == summary)
+    assert panel.network.text() == (
+        "Operational interfaces: 1 of 2\nOperational with a non-link-local unicast address: 0"
+    )
+    assert "cause undetermined" in panel.assessment.text()
+
+
+def test_diagnostics_retains_event_evidence_when_network_read_fails(
+    app: QApplication, qtbot: QtBot
+) -> None:
+    def network() -> NetworkEvidence:
+        raise OSError("network inventory unavailable")
+
+    panel = DiagnosticsPanel(lambda _: EventEvidence(3, Coverage.COMPLETE), network)
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.refresh.click()
+    qtbot.waitUntil(lambda: panel.summary.text() == "Matching events: 3.")
+    assert panel.network.text() == "Local network evidence is unavailable."
+
+
+@pytest.mark.parametrize("hide", [True, False])
+def test_diagnostics_discards_canceled_read_and_accepts_next_refresh(
+    app: QApplication, qtbot: QtBot, hide: bool
+) -> None:
+    started, finish = Event(), Event()
+    checks: list[Callable[[], bool]] = []
+    network_reads = 0
+
+    def read(cancelled: Callable[[], bool]) -> EventEvidence:
+        checks.append(cancelled)
+        if len(checks) == 1:
+            started.set()
+            if not finish.wait(5):
+                raise OSError("Fixture read did not finish.")
+            return EventEvidence(15, Coverage.COMPLETE)
+        return EventEvidence(0, Coverage.COMPLETE)
+
+    def network() -> NetworkEvidence:
+        nonlocal network_reads
+        network_reads += 1
+        return NetworkEvidence(0, 0, 0)
+
+    panel = DiagnosticsPanel(read, network)
+    qtbot.addWidget(panel)
+    panel.show()
+    assert not checks
+    panel.refresh.setFocus()
+    QTest.keyClick(panel.refresh, Qt.Key.Key_Space)
+    try:
+        qtbot.waitUntil(started.is_set)
+        assert panel.refresh.text() == "&Cancel" and panel.focusWidget() is panel.refresh
+        if hide:
+            panel.hide()
+            panel.show()
+        else:
+            QTest.keyClick(panel.refresh, Qt.Key.Key_Space)
+        assert checks[0]() and not panel.refresh.isEnabled()
+        panel.refresh.click()
+        assert len(checks) == 1
+    finally:
+        finish.set()
+    qtbot.waitUntil(lambda: panel.summary.text() == "Refresh canceled.")
+    assert network_reads == 0 and panel.network.text() == "Refresh canceled."
+    panel.refresh.click()
+    qtbot.waitUntil(lambda: panel.summary.text() == "Matching events: 0.")
+    assert len(checks) == 2 and not checks[1]()
+    assert network_reads == 1 and "Operational interfaces: 0 of 0" in panel.network.text()
+
+
+def test_diagnostics_links_to_separate_resource_snapshot(center: ControlCenter) -> None:
+    center.tabs.setCurrentWidget(center.diagnostics)
+    center.diagnostics.resources.click()
+    assert center.tabs.currentWidget() is center.metrics
+    assert center.metrics.refresh is center.focusWidget()
+    assert center.metrics.cpu.text() == "—"
 
 
 def test_desktop_launch_requires_fresh_confirmation_and_honors_stop(

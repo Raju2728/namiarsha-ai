@@ -1,16 +1,26 @@
-"""On-demand CPU and memory snapshot for Control Center."""
+"""On-demand CPU, memory and storage snapshot for Control Center."""
 
-from PySide6.QtCore import QTimer
+from datetime import datetime
+
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import QFormLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from namiarsha.system_metrics import CpuTimes, MetricsSource, WindowsMetrics, cpu_usage_percent
+from namiarsha.system_metrics import (
+    CpuTimes,
+    MetricsSource,
+    ResourceSnapshot,
+    WindowsMetrics,
+    cpu_usage_percent,
+)
 
 _SAMPLE_MS = 500
 _GIB = 1024**3
 
 
 class MetricsPanel(QWidget):
+    snapshot_collected = Signal(object)
+
     def __init__(self, source: MetricsSource | None = None) -> None:
         super().__init__()
         self._source = WindowsMetrics() if source is None else source
@@ -67,10 +77,11 @@ class MetricsPanel(QWidget):
         baseline, self._baseline = self._baseline, None
         sample = self._source.cpu_times() if baseline is not None else None
         cpu = cpu_usage_percent(baseline, sample) if baseline and sample else None
+        primary_group_only = baseline is not None and baseline.primary_group_only
         if cpu is None:
             self.cpu.setText("Unavailable")
         else:
-            scope = " · primary processor group" if baseline and baseline.primary_group_only else ""
+            scope = " · primary processor group" if primary_group_only else ""
             self.cpu.setText(f"{cpu:.1f}%{scope}")
 
         memory = self._source.physical_memory()
@@ -91,6 +102,9 @@ class MetricsPanel(QWidget):
         else:
             self.status.setText("Snapshot complete. Refresh again to update.")
         self.refresh.setText("&Refresh")
+        self.snapshot_collected.emit(
+            ResourceSnapshot(datetime.now().astimezone(), cpu, primary_group_only, memory, storage)
+        )
 
     def _cancel(self) -> None:
         if self._timer.isActive():
